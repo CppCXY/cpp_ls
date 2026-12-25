@@ -294,7 +294,7 @@ impl Readings {
             .cloned()
     }
 
-    fn every(&self) -> impl Iterator<Item = (u32, &CookedFile)> {
+    pub(crate) fn every(&self) -> impl Iterator<Item = (u32, &CookedFile)> {
         self.on_its_own
             .iter()
             .map(|reading| (Self::ON_ITS_OWN, reading.as_ref()))

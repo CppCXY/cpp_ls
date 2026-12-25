@@ -665,7 +665,11 @@ impl ProjectDefinition {
 }
 
 /// The shape a binding answers with, for matching against the fact an arena holds.
-fn fact_from_a_binding(binding: Binding, scope: Option<String>, local: bool) -> DeclFact {
+pub(crate) fn fact_from_a_binding(
+    binding: Binding,
+    scope: Option<String>,
+    local: bool,
+) -> DeclFact {
     DeclFact {
         enumerator: binding.kind == BindingKind::Enumerator,
         // The same bits the index fills — see `DeclModifiers`.

@@ -273,6 +273,148 @@ impl CppSnapshot {
         )
     }
 
+    pub fn fact_ref_matching(
+        &self,
+        path: &Path,
+        fact: &DeclFact,
+    ) -> Option<index::project::FactRef> {
+        let file = self.file_id_of_path(path)?;
+        let key = index::project::normalize(path);
+        // **The summary first**, because it is the arena that outlives a cook — a file cooked again replaces its
+        // readings in place, while the summary is what a query without a program falls back to.
+        let summary = self
+            .file_summary_input(&key)
+            .map(|input| file_summary(self.db(), input));
+        let summary = summary.as_deref();
+        let cooked_state = self.cooked_state(key);
+        let readings: Vec<(u32, &[DeclFact])> = cooked_state
+            .as_ref()
+            .map(|readings| {
+                readings
+                    .every()
+                    .map(|(reading, cooked)| (reading, cooked.declarations.as_slice()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let arenas = || {
+            summary
+                .map(|summary| (0u32, summary.declarations.as_slice()))
+                .into_iter()
+                .chain(readings.iter().copied())
+        };
+
+        for (reading, facts) in arenas() {
+            if let Some(at) = facts
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, fact))
+            {
+                return Some(index::project::FactRef {
+                    file,
+                    reading,
+                    fact: index::project::DeclFactId::from_index(at),
+                });
+            }
+        }
+        for (reading, facts) in arenas() {
+            if let Some(at) = facts.iter().position(|candidate| candidate == fact) {
+                return Some(index::project::FactRef {
+                    file,
+                    reading,
+                    fact: index::project::DeclFactId::from_index(at),
+                });
+            }
+        }
+        let named = |candidate: &DeclFact| {
+            candidate.name == fact.name
+                && candidate.name_range == fact.name_range
+                && candidate.kind == fact.kind
+                && candidate.scope == fact.scope
+        };
+        for (reading, facts) in arenas() {
+            if let Some(at) = facts.iter().position(named) {
+                return Some(index::project::FactRef {
+                    file,
+                    reading,
+                    fact: index::project::DeclFactId::from_index(at),
+                });
+            }
+        }
+        let at_the_site = |candidate: &DeclFact| {
+            candidate.name == fact.name && candidate.name_range == fact.name_range
+        };
+        for (reading, facts) in arenas() {
+            if let Some(at) = facts.iter().position(at_the_site) {
+                return Some(index::project::FactRef {
+                    file,
+                    reading,
+                    fact: index::project::DeclFactId::from_index(at),
+                });
+            }
+        }
+        // **A shape whose ranges are in a rendering's coordinates, not the file's.** A binding-derived fact comes
+        // from the tree the cursor is in, and a rendering's whitespace is not the file's — the cook collapses it, so
+        // an offset from that tree can name a different place in the file. The declaration's own identity is still
+        // exact, so the arena entry is found by comparing the fields that make it the declaration it is. Only a
+        // **unique** match counts: two candidates that agree in every one of these fields are two declarations this
+        // cannot tell apart, and answering either would be a guess.
+        let by_identity = |candidate: &DeclFact| {
+            candidate.name == fact.name
+                && candidate.kind == fact.kind
+                && candidate.scope == fact.scope
+                && candidate.parameter_list() == fact.parameter_list()
+                && candidate.type_of == fact.type_of
+                && candidate.returns == fact.returns
+                && candidate.requires_clause() == fact.requires_clause()
+                && candidate.parameters() == fact.parameters()
+                && candidate.modifiers == fact.modifiers
+        };
+        // Only a **unique** match counts: two declarations in one arena that agree in every one of these fields are
+        // two this cannot tell apart, and answering either would be a guess. The same declaration read twice — the
+        // file's summary and its cooked reading — is one declaration, so the first arena that holds it answers.
+        let mut chosen: Option<(u32, usize)> = None;
+        for (reading, facts) in arenas() {
+            let mut matching = facts
+                .iter()
+                .enumerate()
+                .filter(|(_, candidate)| by_identity(candidate))
+                .map(|(at, _)| at);
+            let Some(at) = matching.next() else {
+                continue;
+            };
+            if matching.next().is_some() {
+                return None;
+            }
+            chosen.get_or_insert((reading, at));
+        }
+        chosen.map(|(reading, at)| index::project::FactRef {
+            file,
+            reading,
+            fact: index::project::DeclFactId::from_index(at),
+        })
+    }
+
+    fn definition_from_binding(
+        &self,
+        path: &Path,
+        binding: crate::Binding,
+        scope: Option<String>,
+        local: bool,
+        to_file: &dyn Fn(usize) -> Option<usize>,
+    ) -> Option<ProjectDefinition> {
+        let mut shaped = index::project::fact_from_a_binding(binding, scope, local);
+        if let Some(start) = to_file(shaped.name_range.start_offset) {
+            shaped.name_range = cpp_parser::SourceRange::new(start, shaped.name_range.length);
+        }
+        if let Some(start) = to_file(shaped.range.start_offset) {
+            shaped.range = cpp_parser::SourceRange::new(start, shaped.range.length);
+        }
+        let reference = self.fact_ref_matching(path, &shaped)?;
+        Some(ProjectDefinition {
+            file: reference.file,
+            fact: reference,
+        })
+    }
+
     pub fn members_of(&self, view: &FileView, written_type: &str) -> Option<Known<MemberList>> {
         if self.unreal_enabled() || written_type.is_empty() || written_type.contains('<') {
             return None;
@@ -609,10 +751,36 @@ impl CppSnapshot {
         if sema::resolve::member_access_at(&view.root, offset).is_some() {
             return None;
         }
-        let Known::Unknown(crate::UnknownReason::NotDeclaredHere(name)) =
-            sema::resolve::definitions_at(&view.scopes, &view.root, offset)
-        else {
-            return None;
+        let name = match sema::resolve::definitions_at(&view.scopes, &view.root, offset) {
+            Known::Yes(mut candidates) => {
+                if candidates.len() != 1 {
+                    return None;
+                }
+                let binding = candidates.remove(0);
+                let scope = index::project::the_scope_of_the_answer(
+                    &view.scopes,
+                    &view.root,
+                    offset,
+                    &binding,
+                );
+                let local = view.scopes.declares_a_local(binding.scope);
+                let name = binding.name.text().to_string();
+                let to_file = |at: usize| {
+                    view.file_offset_of(file::coordinates::ReadingOffset::new(at))
+                        .map(|in_the_file| in_the_file.get())
+                };
+                return Some(
+                    match self.definition_from_binding(&view.path, binding, scope, local, &to_file)
+                    {
+                        Some(found) => Known::Yes(ProjectDefinitions::one(found)),
+                        None => Known::Unknown(crate::UnknownReason::NotDeclaredHere(Box::from(
+                            name.as_str(),
+                        ))),
+                    },
+                );
+            }
+            Known::Unknown(crate::UnknownReason::NotDeclaredHere(name)) => name,
+            _ => return None,
         };
         let qualified_definition =
             index::project::inside_a_definition_written_with_a_qualifier(&view.root, offset);

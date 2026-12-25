@@ -421,7 +421,7 @@ pub fn member_definitions_across_files(
 /// The declaration's own scope is the answer the index gives the same fact (`DeclFact::scope`), so a binding-built
 /// answer and an indexed one agree about what the symbol is *called* — the identity a reference list, a rename and
 /// a code lens all key on.
-fn the_scope_of_the_answer(
+pub(crate) fn the_scope_of_the_answer(
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     offset: usize,
