@@ -73,25 +73,22 @@ async fn publish(context: &ServerContextSnapshot, uri: Uri, version: i32) -> boo
     // **One snapshot for the answer and the text it is measured in.** These were two `with_snapshot` calls, so a
     // keystroke between them turned the first reading's byte offsets into line/column ranges over the second reading's
     // text — a grey band over whatever happened to be at those offsets (`docs/worklog.md` P1-3).
+    let read = |snapshot: &cpp_code_analysis::db::CppSnapshot| {
+        snapshot.file_id_for_path(&path).and_then(|id| {
+            let file = snapshot.file(id)?;
+            let (exact_spans, _) = snapshot.inactive_regions(id)?;
+            Some((exact_spans, file.text.to_string()))
+        })
+    };
     let snapshot = context.analysis().database_snapshot();
-    let fast = snapshot.file_id_for_path(&path).and_then(|id| {
-        let file = snapshot.file(id)?;
-        let (exact_spans, _) = snapshot.inactive_regions(id)?;
-        Some((exact_spans, file.text.to_string()))
-    });
-    let (exact_spans, text) = if let Some(fast) = fast {
-        fast
-    } else {
-        let Some((answer, text)) = context
-            .analysis()
-            .with_snapshot(|session| (session.inactive_regions(&path), session.text(&path)))
-        else {
+    let (exact_spans, text) = match read(&snapshot) {
+        Some(fast) => fast,
+        None => {
+            // A header-context switch drops the rendering and only wakes the pump after this publish returns.
+            // Ask the pump for another pass instead of waiting here (which would deadlock that caller).
+            context.analysis().wake();
             return false;
-        };
-        let Some((answer, text)) = answer.zip(text) else {
-            return true;
-        };
-        (answer.exact_spans, text)
+        }
     };
     // **A guess is not painted, but it does not hide its neighbours.** The spans of branches decided by an
     // undefined-is-zero name are in `spans` and absent from `exact_spans`; the client gets the exact ones, which is
