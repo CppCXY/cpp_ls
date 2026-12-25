@@ -37,11 +37,12 @@
 use crate::summary;
 use cpp_parser::lex;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cpp_parser::{CppLexer, CppTokenKind, LexerConfig, SourceRange};
 
+use crate::DeclFact;
 use crate::file::paths::{FileProvider, normalize_path};
 use crate::index::ProjectIndex;
 use crate::summary::MacroKind;
@@ -242,9 +243,9 @@ pub fn macro_references<F: FileProvider>(
 pub(crate) fn macro_references_with<F: FileProvider>(
     files: &F,
     files_defining: impl Fn(&str) -> Vec<PathBuf>,
-    includers: impl Fn(&std::path::Path) -> Vec<PathBuf>,
-    summary: impl Fn(&std::path::Path) -> Option<Arc<crate::FileSummary>>,
-    macro_environment: impl Fn(&str, &std::path::Path) -> crate::index::project::MacroEnvironment,
+    includers: impl Fn(&Path) -> Vec<PathBuf>,
+    summary: impl Fn(&Path) -> Option<Arc<crate::FileSummary>>,
+    macro_environment: impl Fn(&str, &Path) -> crate::index::project::MacroEnvironment,
     name: &str,
     budget: ReferenceBudget,
 ) -> Known<MacroReferences> {
@@ -382,7 +383,7 @@ fn candidates(
     definers: &[PathBuf],
     budget: ReferenceBudget,
     answer: &mut MacroReferences,
-    includers: impl Fn(&std::path::Path) -> Vec<PathBuf>,
+    includers: impl Fn(&Path) -> Vec<PathBuf>,
 ) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -467,6 +468,33 @@ pub fn symbol_references<F: FileProvider>(
     symbol: &SymbolToFind,
     budget: ReferenceBudget,
 ) -> Known<SymbolReferences> {
+    symbol_references_with(
+        files,
+        |name| index.every_fact_named(name),
+        |name, from| {
+            index
+                .files_declaring(name, from)
+                .into_iter()
+                .map(|found| found.file)
+                .collect()
+        },
+        |path| index.importers_of_the_module_of(path),
+        |path| index.includers_of(path),
+        symbol,
+        budget,
+    )
+}
+
+/// [`symbol_references`] over injected fact/declaration/import/include readers, shared with `CppSnapshot`.
+pub(crate) fn symbol_references_with<F: FileProvider>(
+    files: &F,
+    every_fact_named: impl Fn(&str) -> Vec<(PathBuf, DeclFact)>,
+    files_declaring: impl Fn(&str, &Path) -> Vec<PathBuf>,
+    importers_of_the_module_of: impl Fn(&Path) -> Vec<PathBuf>,
+    includers: impl Fn(&Path) -> Vec<PathBuf>,
+    symbol: &SymbolToFind,
+    budget: ReferenceBudget,
+) -> Known<SymbolReferences> {
     let mut answer = SymbolReferences {
         name: symbol.name.clone(),
         qualified: symbol.qualified.clone(),
@@ -481,9 +509,16 @@ pub fn symbol_references<F: FileProvider>(
     // **Every place the spelling itself is declared**, and by which qualified name — one posting-list read for the
     // whole query, so that the per-file filter below is a lookup rather than a second query. See the use site for
     // what it decides and why it is the only semantic call this layer can make without a parse.
-    let declared_at = declarations_of_the_spelling(index, symbol);
+    let declared_at = declarations_of_the_spelling(&every_fact_named, symbol);
 
-    for path in symbol_candidates(index, symbol, budget, &mut answer) {
+    for path in symbol_candidates(
+        symbol,
+        budget,
+        &mut answer,
+        &files_declaring,
+        &importers_of_the_module_of,
+        &includers,
+    ) {
         // **The Bloom filter is not trusted, and the measurement is why.** It was here as the read-avoidance step: a
         // candidate that "cannot contain the name" was skipped without a read, on the stated guarantee that a `false`
         // is certain. Measured on `EmmyLuaCodeStyle`, that guarantee does not hold — the declaring header's own filter
@@ -579,12 +614,12 @@ pub fn symbol_references<F: FileProvider>(
 /// The value is the declaration's **qualified** name, which is the identity two same-spelled declarations do not
 /// share: `printf` at file scope and `Name::printf` inside a class are two entities that a rename must keep apart.
 fn declarations_of_the_spelling(
-    index: &ProjectIndex,
+    every_fact_named: &impl Fn(&str) -> Vec<(PathBuf, DeclFact)>,
     symbol: &SymbolToFind,
 ) -> HashMap<String, HashMap<usize, String>> {
     let mut declared: HashMap<String, HashMap<usize, String>> = HashMap::new();
 
-    for (path, fact) in index.every_fact_named(&symbol.last_segment) {
+    for (path, fact) in every_fact_named(&symbol.last_segment) {
         declared
             .entry(normalize_path(&path, cfg!(windows)))
             .or_default()
@@ -622,7 +657,7 @@ pub struct SymbolToFind {
 
 impl SymbolToFind {
     /// The symbol a resolved declaration names.
-    pub fn of(fact: &summary::DeclFact, declared_in: PathBuf) -> Self {
+    pub fn of(fact: &DeclFact, declared_in: PathBuf) -> Self {
         let name = fact.name.to_string();
         let last_segment = match name.rsplit_once("::") {
             Some((_, last)) => last.to_string(),
@@ -684,26 +719,23 @@ impl SymbolReferences {
 /// completeness gesture: a free function declared in two translation units, each with its own prototype, uses one
 /// name that no include connects. The index answers it by name, so the candidates do too.
 fn symbol_candidates(
-    index: &ProjectIndex,
     symbol: &SymbolToFind,
     budget: ReferenceBudget,
     answer: &mut SymbolReferences,
+    files_declaring: &impl Fn(&str, &Path) -> Vec<PathBuf>,
+    importers_of_the_module_of: &impl Fn(&Path) -> Vec<PathBuf>,
+    includers: &impl Fn(&Path) -> Vec<PathBuf>,
 ) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = vec![symbol.declared_in.clone()];
     if !symbol.local {
-        roots.extend(
-            index
-                .files_declaring(&symbol.qualified, &symbol.declared_in)
-                .into_iter()
-                .map(|found| found.file),
-        );
+        roots.extend(files_declaring(&symbol.qualified, &symbol.declared_in));
     }
     // **And the files that import the module this declaration is in.** An `import m;` is a visibility edge that no
     // `#include` records, so the reverse-include walk below cannot reach an importer: a declaration in a module
     // interface unit answered **0 references** while the importer used it twice. See
     // [`ProjectIndex::importers_of_the_module_of`]; a file with no module declaration contributes none.
     if !symbol.local {
-        roots.extend(index.importers_of_the_module_of(&symbol.declared_in));
+        roots.extend(importers_of_the_module_of(&symbol.declared_in));
     }
 
     let mut found: Vec<PathBuf> = Vec::new();
@@ -721,7 +753,7 @@ fn symbol_candidates(
         }
 
         found.push(path.clone());
-        pending.extend(index.includers_of(&path));
+        pending.extend(includers(&path));
     }
 
     found.sort();
@@ -740,6 +772,7 @@ mod tests {
     use crate::index::{FileIndexer, ProjectIndex};
     use crate::symbol::{Known, UnknownReason};
     use std::path::Path;
+    use std::path::PathBuf;
 
     /// An index over a set of in-memory files, with the include edges resolved.
     ///
@@ -881,7 +914,7 @@ mod tests {
             name: "length_squared".to_string(),
             last_segment: "length_squared".to_string(),
             qualified: "math::Point::length_squared".to_string(),
-            declared_in: std::path::PathBuf::from("/p/math.cppm"),
+            declared_in: PathBuf::from("/p/math.cppm"),
             name_at: at,
             local: false,
         };
@@ -924,7 +957,7 @@ mod tests {
             name: "Sux".to_string(),
             last_segment: "Sux".to_string(),
             qualified: "Sux".to_string(),
-            declared_in: std::path::PathBuf::from("/p/sux.h"),
+            declared_in: PathBuf::from("/p/sux.h"),
             name_at: 6,
             local: false,
         };
@@ -947,7 +980,7 @@ mod tests {
             name: "sux".to_string(),
             last_segment: "sux".to_string(),
             qualified: "sux".to_string(),
-            declared_in: std::path::PathBuf::from("/p/main.cpp"),
+            declared_in: PathBuf::from("/p/main.cpp"),
             name_at: 23,
             local: false,
         };
@@ -987,7 +1020,7 @@ mod tests {
             name: "printf".to_string(),
             last_segment: "printf".to_string(),
             qualified: "printf".to_string(),
-            declared_in: std::path::PathBuf::from("/p/stdio.h"),
+            declared_in: PathBuf::from("/p/stdio.h"),
             name_at: 5,
             local: false,
         };
@@ -1563,8 +1596,8 @@ mod tests {
 /// One `read` and one lex per candidate, bounded by `budget` files. A candidate whose text does not contain the name is
 /// one read and no lex, which is the cheap filter that makes a large closure affordable.
 pub fn name_references(
-    includers: &dyn Fn(&std::path::Path) -> Vec<PathBuf>,
-    read: &dyn Fn(&std::path::Path) -> Option<String>,
+    includers: &dyn Fn(&Path) -> Vec<PathBuf>,
+    read: &dyn Fn(&Path) -> Option<String>,
     name: &str,
     declaring: &[PathBuf],
     budget: usize,

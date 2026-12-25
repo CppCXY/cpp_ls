@@ -531,12 +531,52 @@ impl CppSnapshot {
         budget: ReferenceBudget,
     ) -> Option<Known<SymbolReferences>> {
         self.workspace_files_input()?;
-        let index = index::project::ProjectIndex::from_snapshot(self);
         let files = self.snapshot_files();
         let symbol = SymbolToFind::of(fact, file);
-        Some(index::references::symbol_references(
-            &index, &files, &symbol, budget,
+        Some(index::references::symbol_references_with(
+            &files,
+            |name| self.every_fact_named(name).unwrap_or_default(),
+            |name, _| self.files_declaring_paths(name).unwrap_or_default(),
+            |path| self.importers_of_the_module_of(path).unwrap_or_default(),
+            |path| self.includers_of(path).unwrap_or_default(),
+            &symbol,
+            budget,
         ))
+    }
+
+    fn files_declaring_paths(&self, name: &str) -> Option<Vec<PathBuf>> {
+        let bare = name.strip_prefix("::").unwrap_or(name);
+        let last = bare.rsplit("::").next().unwrap_or(bare);
+        let facts = self.every_fact_named(last)?;
+        let mut paths: Vec<PathBuf> = facts
+            .into_iter()
+            .filter(|(_, fact)| index::project::matches(fact, name))
+            .map(|(path, _)| path)
+            .collect();
+        paths.sort();
+        paths.dedup();
+        Some(paths)
+    }
+
+    pub fn importers_of_the_module_of(&self, path: &Path) -> Option<Vec<PathBuf>> {
+        let summary = self.summary(path)?;
+        let Some(module) = summary.modules.module.as_deref() else {
+            return Some(Vec::new());
+        };
+        let summaries = self.all_summaries()?;
+        Some(
+            summaries
+                .into_iter()
+                .filter(|(_, other)| {
+                    other
+                        .modules
+                        .imports
+                        .iter()
+                        .any(|imported| imported.target.as_ref() == module)
+                })
+                .map(|(path, _)| path)
+                .collect(),
+        )
     }
 
     pub fn macro_references_at_written(
