@@ -217,7 +217,7 @@ pub struct Readings {
 
 impl Readings {
     /// The id of a program's reading of this file, if it has one.
-    fn id_for(&self, program: u64) -> Option<u32> {
+    pub(crate) fn id_for(&self, program: u64) -> Option<u32> {
         self.in_a_program
             .iter()
             .position(|(held, _)| *held == program)
@@ -239,13 +239,20 @@ impl Readings {
 
     /// The reading a caller without a translation unit gets: the file's own reading when it has one, else the
     /// last program's.
-    pub(crate) fn default_reading(&self) -> u32 {
+    pub(crate) fn reading_for(&self, asking: Option<u64>) -> u32 {
+        if let Some(id) = asking.and_then(|program| self.id_for(program)) {
+            return id;
+        }
         if self.on_its_own.is_some() {
             return Self::ON_ITS_OWN;
         }
         self.last
             .and_then(|program| self.id_for(program))
             .unwrap_or(0)
+    }
+
+    pub(crate) fn asking_program(&self) -> Option<u64> {
+        self.program_reader.or(self.last)
     }
 
     /// The id the file's **own** cooked reading has, if it was ever cooked that way.
@@ -327,7 +334,7 @@ const FALLBACK_FILE_ID_BIT: u32 = 0x8000_0000;
 const FALLBACK_SEQUENCE_LIMIT: u32 = FALLBACK_FILE_ID_BIT - 3;
 
 /// Encode an insertion sequence as a fallback runtime [`crate::FileId`] — see [`FALLBACK_FILE_ID_BIT`].
-fn fallback_file_id(sequence: u32) -> Option<FileId> {
+pub(crate) fn fallback_file_id(sequence: u32) -> Option<FileId> {
     (sequence <= FALLBACK_SEQUENCE_LIMIT).then(|| FileId::new(FALLBACK_FILE_ID_BIT | sequence))
 }
 

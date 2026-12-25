@@ -452,6 +452,10 @@ impl CppSnapshot {
     }
 
     fn default_reading_for(&self, sequence: u32) -> u32 {
+        self.reading_for(sequence, None)
+    }
+
+    pub fn reading_for(&self, sequence: u32, asking: Option<u64>) -> u32 {
         let Some(identity) = self
             .workspace_identity_input()
             .map(|input| workspace_identity(self.db(), input))
@@ -464,7 +468,43 @@ impl CppSnapshot {
         let Some(input) = self.cooked_readings_state_input(key) else {
             return 0;
         };
-        cooked_readings_state(self.db(), input).default_reading()
+        cooked_readings_state(self.db(), input).reading_for(asking)
+    }
+
+    pub fn program_that_read(&self, path: &Path) -> Option<u64> {
+        let module_interfaces = self.module_interfaces();
+        if let Some(summary) = self.summary(path) {
+            for imported in &summary.modules.imports {
+                let Some(interface) = module_interfaces.get(imported.target.as_ref()) else {
+                    continue;
+                };
+                if let Some(program) = self
+                    .cooked_state(index::project::normalize(Path::new(interface)))
+                    .and_then(|readings| readings.asking_program())
+                {
+                    return Some(program);
+                }
+            }
+        }
+        self.cooked_state(index::project::normalize(path))
+            .and_then(|readings| readings.asking_program())
+    }
+
+    fn cooked_state(&self, key: String) -> Option<Arc<index::project::Readings>> {
+        let input = self.cooked_readings_state_input(&key)?;
+        Some(cooked_readings_state(self.db(), input))
+    }
+
+    pub fn file_id_of_path(&self, path: &Path) -> Option<FileId> {
+        let identity = self
+            .workspace_identity_input()
+            .map(|input| workspace_identity(self.db(), input))?;
+        let path = index::project::normalize(path);
+        if let Some(id) = identity.by_path.get(&path) {
+            return Some(*id);
+        }
+        let sequence = identity.sequence.get(&path).copied()?;
+        index::project::fallback_file_id(sequence)
     }
 
     pub fn all_summaries(&self) -> Option<Vec<(PathBuf, Arc<FileSummary>)>> {

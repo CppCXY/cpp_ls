@@ -16,7 +16,7 @@ handler `with_read_index` calls and the API are gone; macro definition lookup, m
 `Arc<str>` values instead of cloning a `CppSnapshot`, and `CppSnapshot` is no longer `Clone`. **W2 has 6 remaining
 `ProjectIndex::from_snapshot(self)` call sites.** The snapshot-native visibility foundation is in place:
 `CppSnapshot::visible_walk` / `visible_files` call `workspace_visibility_walk` directly over snapshot input handles;
-`CppDatabaseHost` now also owns a permanent empty unit-closures input, so no request has to create or write one.
+`CppDatabaseHost` now also owns a permanent empty unit-closures input, so no request has to create or write one. The snapshot read-selection helpers (`program_that_read`, `reading_for`, `file_id_of_path`) and the `Readings` getters they use are in place, so the visibility/definition slice can take `&CppSnapshot` instead of a transient `ProjectIndex`.
 W2/W6–W9 remain to be removed.
 
 ## What Salsa actually provides
