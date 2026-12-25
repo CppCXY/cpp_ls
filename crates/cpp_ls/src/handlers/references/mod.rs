@@ -48,9 +48,7 @@ use lsp_types::{ClientCapabilities, Location, ReferenceParams, ServerCapabilitie
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{
-    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
-};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{path_to_uri, position_in_file, uri_to_file_path};
 
 pub async fn on_references(
@@ -120,75 +118,11 @@ pub async fn on_references(
     match snapshot_answer {
         RequestOutcome::Ready(locations) => return RequestOutcome::Ready(locations),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
+        }
     }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let path = uri_to_file_path(&uri)?;
-
-        // **Which reading this question belongs to depends on what is under the cursor, so look.**
-        //
-        // A view is of the **rendering** — the file with its macros replaced, which is where declarations, types and
-        // members are resolved. That is the right reading for a symbol and the wrong one for a macro: `MAX_ITEMS`
-        // is not in the rendering at all, because it was replaced by what it stands for, so a question about the
-        // use the cursor is on finds nothing there and answers "no references" — a false claim rather than a
-        // smaller truth, and one a user would rename on.
-        //
-        // The file's own text is where a macro's spelling lives, so the name at the cursor is read there first and
-        // the choice follows from it. Both reads are needed and neither is a fallback: each is the only reading that
-        // can answer its own half.
-        let written = session.written_file(&path)?;
-        let in_the_file = util::file_offset_at_position_in_written(&written.tokens, position)?;
-        if let Known::Yes(found) = session.macro_references_at_written(&written.tokens, in_the_file)
-        {
-            return locations_of_macro(session, &found, include_declaration);
-        }
-
-        // **A symbol, which is the ordinary case and was the missing one.**
-        //
-        // This used to fall through to the rendering and ask about a macro *again*: `locations` begins with
-        // `macro_references`, so a name that is not a macro answered an empty list — measured on a real file,
-        // `class Sux` answered **0 references** with `Sux sux;` two lines below it, and `sux` answered 0 with
-        // `sux.print()` on the next line. The protocol has no "and there may be more" for a reference list, so an
-        // empty answer is not a smaller truth: it is the claim that nothing uses the name, and a user who renames on
-        // it changes the declaration and nothing else.
-        //
-        // The cursor is resolved from the **file's own text** — the same reading the macro check above used, and the
-        // only one that can place a position inside a comment or a directive — and the search is across files, which
-        // is why this handler waited for the analysis first. **The list itself is [`places_of`]**, which the code lens
-        // asks too: one implementation, so the number a lens shows and the places a click reveals cannot disagree.
-        let view = session.view_of(session.file_id(&path)?)?;
-        let offset = view.reading_offset_of(in_the_file)?;
-        match session.definitions(&view, offset) {
-            Known::Yes(defined) => {
-                let first = defined.found.first()?;
-                let (first_file, first_fact) = session.definition_parts(first)?;
-                let places = places_of(session, &first_fact, first_file, include_declaration);
-                let Known::Yes(places) = places else {
-                    return None;
-                };
-                Some(
-                    places
-                        .into_iter()
-                        .filter_map(|(file, range)| {
-                            let held = session.file_id(&file).and_then(|id| session.file(id))?;
-                            let start = position_in_file(held, range.start_offset)?;
-                            let end = position_in_file(held, range.end_offset())?;
-                            Some(Location {
-                                uri: path_to_uri(&file)?,
-                                range: lsp_types::Range::new(start, end),
-                            })
-                        })
-                        .collect(),
-                )
-            }
-            // The analysis cannot say *which* symbol the cursor is on, or a candidate file could not be listed.
-            // `None` is the protocol's "I cannot answer that" — the same refusal `rename` gives, and the honest one:
-            // a list assembled from a guessed symbol is a list of the wrong things.
-            Known::No | Known::Unknown(_) => None,
-        }
-    })
-    .await
 }
 
 /// Every place the macro at `offset` is written, as locations.
