@@ -19,13 +19,16 @@
 //! move, so the honest behaviour for a name this file cannot resolve alone is an empty list rather than a partial one.
 
 use crate::handlers;
+#[cfg(test)]
 use cpp_code_analysis::FileProvider;
 use cpp_code_analysis::FileView;
 use cpp_code_analysis::Known;
+#[cfg(test)]
 use cpp_code_analysis::Session;
 use cpp_code_analysis::VfsFile;
 use cpp_code_analysis::file;
 use cpp_code_analysis::sema::declarations::{LocalReferences, local_references_of};
+#[cfg(test)]
 use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, DocumentHighlight, DocumentHighlightKind, DocumentHighlightParams, OneOf,
@@ -34,9 +37,7 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{
-    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
-};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{file_offset_at_position_in_written, position_in_file, uri_to_file_path};
 
 pub async fn on_document_highlight(
@@ -89,50 +90,11 @@ pub async fn on_document_highlight(
     match snapshot_answer {
         RequestOutcome::Ready(found) => return RequestOutcome::Ready(found),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
-    }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let path = uri_to_file_path(&uri)?;
-        // The cursor is a file offset; the scopes are the rendered tree's. A local's offsets are mapped out of the
-        // reading once, so both the local highlights and the symbol fallback land in the file the client shows.
-        let written = session.written_file(&path)?;
-        let held = session
-            .file_id(&written.tokens.path)
-            .and_then(|id| session.file(id))?;
-        let in_the_file = file_offset_at_position_in_written(&written.tokens, position)?;
-        let view = session.view_of(session.file_id(&path)?)?;
-        let offset = view.reading_offset_of(in_the_file)?;
-
-        let locals: Vec<LocalReferences> = local_references_of(&view.scopes, &view.root)
-            .into_iter()
-            .filter_map(|entry| {
-                let declared_at = view
-                    .file_offset_of(file::coordinates::ReadingOffset::new(
-                        entry.declared_at as usize,
-                    ))?
-                    .get() as u32;
-                let uses = entry
-                    .uses
-                    .iter()
-                    .filter_map(|at| {
-                        view.file_offset_of(file::coordinates::ReadingOffset::new(*at as usize))
-                            .map(|offset| offset.get() as u32)
-                    })
-                    .collect();
-                Some(LocalReferences { declared_at, uses })
-            })
-            .collect();
-        let mut found = highlights_of(held, &written.tokens.source, in_the_file.get(), &locals);
-        // **A member, a global or a function is not a local**, and the local answer for it is empty rather than wrong.
-        // The same rule Find References applies is what fills the gap, restricted to this file: one class's member,
-        // its declaration here, and its uses here.
-        if found.is_empty() {
-            found = symbol_highlights(session, &view, offset);
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
         }
-        Some(found)
-    })
-    .await
+    }
 }
 
 /// **Every occurrence of a symbol in this file** — the answer for a member, a global or a function, where
@@ -142,6 +104,7 @@ pub async fn on_document_highlight(
 /// class's member, its declaration, and its uses — and not another class's member of the same spelling. The protocol
 /// wants a *kind* per range, so the declaration's own name is a `Write` and the rest are `Read`s; which one is a
 /// declaration is asked of the same facts that produced the list.
+#[cfg(test)]
 fn symbol_highlights<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
@@ -228,6 +191,7 @@ fn symbol_highlights_in_snapshot(
 }
 
 /// Is `(file, range)` one of the declarations the cursor's name resolves to?
+#[cfg(test)]
 fn is_a_declaration_here<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,

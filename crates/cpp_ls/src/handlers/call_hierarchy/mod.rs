@@ -72,27 +72,38 @@ pub async fn on_prepare_call_hierarchy(
     log::debug!("call hierarchy: prepare asked at {position:?}");
     log::debug!("call hierarchy: prepare returned, asking the session");
 
-    if let Some(path) = uri_to_file_path(&uri) {
-        let _ = context.analysis().prepare_for_a_diagnostic(&path).await;
-    }
-    let snapshot_uri = uri.clone();
-    let snapshot_position = position;
-    let snapshot_answer =
-        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
-            let path = uri_to_file_path(&snapshot_uri)?;
-            let view = snapshot.view(&path)?;
-            let offset = offset_at_position(&view, snapshot_position)?;
-            Some(vec![item_at_in_snapshot(&snapshot, &view, offset.get())?])
-        })
-        .await;
-    match snapshot_answer {
-        RequestOutcome::Ready(items) => return RequestOutcome::Ready(items),
-        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing => return RequestOutcome::Missing,
-        RequestOutcome::Failed { code, message } => {
-            return RequestOutcome::Failed { code, message };
+    // A snapshot may be cancelled by a concurrent revision while the just-prepared rendering is being
+    // published. This request is interactive and cheap to repeat; retry a content-modification cancellation a
+    // bounded number of times instead of leaving an immediate callHierarchy/prepare unanswered.
+    for attempt in 0..4 {
+        if let Some(path) = uri_to_file_path(&uri) {
+            let _ = context.analysis().prepare_for_a_diagnostic(&path).await;
+        }
+        let snapshot_uri = uri.clone();
+        let snapshot_position = position;
+        let snapshot_answer =
+            snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+                let path = uri_to_file_path(&snapshot_uri)?;
+                let view = snapshot.view(&path)?;
+                let offset = offset_at_position(&view, snapshot_position)?;
+                Some(vec![item_at_in_snapshot(&snapshot, &view, offset.get())?])
+            })
+            .await;
+        match snapshot_answer {
+            RequestOutcome::Ready(items) => return RequestOutcome::Ready(items),
+            RequestOutcome::Cancelled(crate::context::CancelSource::ContentModified)
+                if attempt < 3 =>
+            {
+                tokio::task::yield_now().await;
+            }
+            RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+            RequestOutcome::Missing => return RequestOutcome::Missing,
+            RequestOutcome::Failed { code, message } => {
+                return RequestOutcome::Failed { code, message };
+            }
         }
     }
+    RequestOutcome::Cancelled(crate::context::CancelSource::ContentModified)
 }
 
 pub async fn on_incoming_calls(
