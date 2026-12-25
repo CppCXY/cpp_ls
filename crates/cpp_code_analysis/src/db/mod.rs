@@ -274,11 +274,37 @@ impl CppSnapshot {
     }
 
     pub fn members_of(&self, view: &FileView, written_type: &str) -> Option<Known<MemberList>> {
-        let _ = (view, written_type);
-        // The member-list rules still live on the host-locking ProjectIndex. Keep the handler on its
-        // Session fallback until the member walk takes a VisibilityReader; do not re-create a transient
-        // ProjectIndex for it.
-        None
+        if self.unreal_enabled() || written_type.is_empty() || written_type.contains('<') {
+            return None;
+        }
+        // **The direct, non-template case** is a scoped declaration query. Bases, template substitution and
+        // generated members still live in the member walk; when this conservative list has no entry the
+        // caller falls back to Session rather than receiving an incomplete list.
+        let declarations = index::project::visible_declarations_with(
+            self,
+            &view.path,
+            &|fact: &DeclFact| fact.scope.as_deref() == Some(written_type) && !fact.local,
+            usize::MAX,
+            index::project::Narrow::Scoped(written_type),
+            false,
+        );
+        if declarations.is_empty() {
+            return None;
+        }
+        let members = declarations
+            .into_iter()
+            .map(|declaration| ProjectMember {
+                fact: declaration.reference,
+                substitution: None,
+                declared_in: written_type.to_string(),
+                depth: 0,
+                ambiguous: false,
+            })
+            .collect();
+        Some(Known::Yes(MemberList {
+            members,
+            unlisted: Vec::new(),
+        }))
     }
 
     pub fn code_lens_config(&self) -> Option<Option<bool>> {
