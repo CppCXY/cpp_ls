@@ -30,9 +30,7 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{
-    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
-};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{position_in_file, uri_to_file_path};
 
 pub async fn on_folding_range(
@@ -40,13 +38,12 @@ pub async fn on_folding_range(
     params: FoldingRangeParams,
     cancel_token: CancellationToken,
 ) -> RequestOutcome<Vec<FoldingRange>> {
-    let uri = params.text_document.uri;
+    let snapshot_uri = params.text_document.uri;
 
     // Read in first, under the write lock: folding needs the file's text, and a file nobody has read has none.
 
-    let snapshot_uri = uri.clone();
     let snapshot_answer =
-        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+        snapshot_database_query(context.analysis(), cancel_token, move |snapshot| {
             let path = uri_to_file_path(&snapshot_uri)?;
             let id = snapshot.file_id_for_path(&path)?;
             let held = snapshot.file(id)?;
@@ -62,32 +59,11 @@ pub async fn on_folding_range(
     match snapshot_answer {
         RequestOutcome::Ready(ranges) => return RequestOutcome::Ready(ranges),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
+        }
     }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let path = uri_to_file_path(&uri)?;
-        // **The file's own text, and not the compiler's rendering.** Folding is the one query whose answer is about
-        // the text a reader is looking at: `#if`/`#endif` and a run of `#include`s are *directives*, and a rendering
-        // has them consumed — so a fold list taken from one can never contain the `Region` a reader most wants (the
-        // branch that is not their platform's).
-        //
-        // It is also the answer that does not wait. A rendering exists only after the file has been cooked, and the
-        // cook is refused for a file whose include closure has not been read yet — the state of a project that is
-        // still being indexed. Measured over the wire on the handshake fixture: `textDocument/foldingRange` answered
-        // `{"result":null}` on **every** retry for thirty seconds, because the handler asked for a reading it could
-        // not have. This view needs nothing but the file, which `prepare` above has just read.
-        let held = session.file_id(&path).and_then(|id| session.file(id))?;
-
-        Some(
-            session
-                .folding_ranges(&path)?
-                .into_iter()
-                .filter_map(|fold| folding_range_of(held, fold))
-                .collect(),
-        )
-    })
-    .await
 }
 
 /// One fold, as the protocol's line range — or `None` when it hides nothing.
