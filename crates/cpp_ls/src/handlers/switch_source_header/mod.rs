@@ -250,7 +250,8 @@ pub(crate) fn the_counterpart_of_in_snapshot(
 ) -> Option<std::path::PathBuf> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     let kind = Kind::of(&extension)?;
-    let counterparts = kind.counterpart_extensions(None);
+    let family = snapshot_language_family(snapshot);
+    let counterparts = kind.counterpart_extensions(family);
     let directory = path.parent()?;
     let stem = path.file_stem()?.to_str()?;
     let summaries = snapshot.all_summaries()?;
@@ -301,8 +302,27 @@ pub(crate) fn the_counterpart_of_in_snapshot(
             return Some(candidate.clone());
         }
     }
-    let expected = kind.expected_counterpart(None)?;
+    let expected = kind.expected_counterpart(family)?;
     Some(directory.join(format!("{stem}.{expected}")))
+}
+
+fn snapshot_language_family(snapshot: &CppSnapshot) -> Option<features::Family> {
+    use features::Family;
+    let config = snapshot.project_config();
+    let standard = config
+        .config
+        .compile
+        .standard
+        .as_deref()?
+        .trim()
+        .trim_start_matches("-std=");
+    if standard.contains("++") {
+        Some(Family::Cpp)
+    } else if standard.starts_with('c') || standard.starts_with("gnu") {
+        Some(Family::C)
+    } else {
+        None
+    }
 }
 
 fn includes_in_snapshot(
