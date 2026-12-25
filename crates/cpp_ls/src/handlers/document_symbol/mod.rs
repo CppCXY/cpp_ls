@@ -35,9 +35,7 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{
-    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
-};
+use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{symbol_kind, uri_to_file_path};
 
 pub async fn on_document_symbol(
@@ -45,14 +43,9 @@ pub async fn on_document_symbol(
     params: DocumentSymbolParams,
     cancel_token: CancellationToken,
 ) -> RequestOutcome<DocumentSymbolResponse> {
-    let uri = params.text_document.uri;
-
-    // Read in first, under the write lock: an outline of a file nobody has read would be an empty outline, which is
-    // a wrong answer rather than a missing one.
-
-    let snapshot_uri = uri.clone();
+    let snapshot_uri = params.text_document.uri;
     let snapshot_answer =
-        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+        snapshot_database_query(context.analysis(), cancel_token, move |snapshot| {
             let path = uri_to_file_path(&snapshot_uri)?;
             let view = snapshot.view(&path)?;
             let outline = outline_of_view(&view);
@@ -62,19 +55,11 @@ pub async fn on_document_symbol(
     match snapshot_answer {
         RequestOutcome::Ready(symbols) => return RequestOutcome::Ready(symbols),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+        RequestOutcome::Missing => return RequestOutcome::Missing,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
+        }
     }
-
-    snapshot_query(context.analysis(), cancel_token, move |session| {
-        let path = uri_to_file_path(&uri)?;
-        // The outline is the rendered file's declaration tree; its facts are mapped back into file offsets inside
-        // `Session::outline`, so the symbols below are drawn in the buffer the client shows.
-        let view = session.view_of(session.file_id(&path)?)?;
-        let outline = session.outline(&view);
-
-        Some(DocumentSymbolResponse::Nested(symbols(&view, &outline)))
-    })
-    .await
 }
 
 /// The outline, as the protocol's nested symbols.
