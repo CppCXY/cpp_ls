@@ -49,10 +49,15 @@
 use super::references;
 use crate::context;
 use cpp_code_analysis::DeclFact;
+use cpp_code_analysis::DeclKind;
+#[cfg(test)]
 use cpp_code_analysis::FileProvider;
+#[cfg(test)]
 use cpp_code_analysis::FileView;
+#[cfg(test)]
+use cpp_code_analysis::Known;
+#[cfg(test)]
 use cpp_code_analysis::Session;
-use cpp_code_analysis::{DeclKind, Known};
 use cpp_parser::SourceRange;
 use lsp_types::{
     ClientCapabilities, CodeLens, CodeLensParams, Command, Location, Position, Range,
@@ -61,9 +66,7 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{
-    ClientId, RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
-};
+use crate::context::{ClientId, RequestOutcome, ServerContextSnapshot, snapshot_database_query};
 use crate::util::{path_to_uri, position_in_file, uri_to_file_path};
 
 /// **What a lens needs in order to resolve its count later.** The first request returns anchors only; the client asks
@@ -80,11 +83,9 @@ pub async fn on_code_lens(
     params: CodeLensParams,
     cancel_token: CancellationToken,
 ) -> RequestOutcome<Vec<CodeLens>> {
-    let uri = params.text_document.uri;
-
-    let snapshot_uri = uri.clone();
+    let snapshot_uri = params.text_document.uri;
     let snapshot_answer =
-        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+        snapshot_database_query(context.analysis(), cancel_token, move |snapshot| {
             let path = uri_to_file_path(&snapshot_uri)?;
             let enabled = snapshot.code_lens_config()?;
             if enabled == Some(false) {
@@ -120,68 +121,19 @@ pub async fn on_code_lens(
     match snapshot_answer {
         RequestOutcome::Ready(lenses) => return RequestOutcome::Ready(lenses),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
-    }
-
-    // **The first answer is anchors, not counts.** Rust-analyzer's shape: `textDocument/codeLens` returns one lens per
-    // function with a `data` payload and no command; the client resolves the lenses it actually draws. Nothing here
-    // depends on `places_of`, so a reference index that is still filling cannot turn this list into a partial one or
-    // `ContentModified`.
-    let answer = snapshot_query(context.analysis(), cancel_token, move |session| {
-        let path = uri_to_file_path(&uri)?;
-        if session.project_config().config.code_lens.enable == Some(false) {
-            return Some(Vec::new());
-        }
-        let view = session.view_of(session.file_id(&path)?)?;
-        anchor_lenses_of(session, &view, &uri)
-    })
-    .await;
-
-    match answer {
         RequestOutcome::Missing => {
-            RequestOutcome::Cancelled(context::CancelSource::ContentModified)
+            return RequestOutcome::Cancelled(context::CancelSource::ContentModified);
         }
-        other => other,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
+        }
     }
-}
-
-/// **The lens list without counts** — one anchor per eligible function, with the data [`on_code_lens_resolve`] needs.
-fn anchor_lenses_of<F: FileProvider + Clone>(
-    session: &Session<F>,
-    view: &FileView,
-    uri: &Uri,
-) -> Option<Vec<CodeLens>> {
-    let held = session
-        .file_id(&view.path)
-        .and_then(|id| session.file(id))?;
-    let summary = session.index().summary(&view.path)?;
-    let mut lenses = Vec::new();
-    for fact in eligible_functions(&summary.declarations) {
-        let (Some(start), Some(end)) = (
-            position_in_file(held, fact.name_range.start_offset),
-            position_in_file(held, fact.name_range.end_offset()),
-        ) else {
-            continue;
-        };
-        let data = serde_json::to_value(CodeLensData {
-            uri: uri.to_string(),
-            name_start: fact.name_range.start_offset,
-            name_end: fact.name_range.end_offset(),
-        })
-        .ok();
-        lenses.push(CodeLens {
-            range: Range::new(start, end),
-            command: None,
-            data,
-        });
-    }
-    Some(lenses)
 }
 
 /// **Resolve one visible lens into its command.** This is the only code-lens path that asks for references.
 pub async fn on_code_lens_resolve(
     context: ServerContextSnapshot,
-    mut lens: CodeLens,
+    lens: CodeLens,
     cancel_token: CancellationToken,
 ) -> RequestOutcome<CodeLens> {
     let Some(data) = lens
@@ -194,12 +146,12 @@ pub async fn on_code_lens_resolve(
     let client = context.lsp_features().client_id();
     let uri = data.uri.parse::<Uri>().ok();
 
-    let snapshot_uri = uri.clone();
+    let snapshot_uri = uri;
     let snapshot_lens = lens.clone();
     let name_start = data.name_start;
     let name_end = data.name_end;
     let snapshot_resolved =
-        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+        snapshot_database_query(context.analysis(), cancel_token, move |snapshot| {
             let uri = snapshot_uri?;
             let path = uri_to_file_path(&uri)?;
             let summary = snapshot.summary(&path)?;
@@ -219,33 +171,12 @@ pub async fn on_code_lens_resolve(
     match snapshot_resolved {
         RequestOutcome::Ready(lens) => return RequestOutcome::Ready(lens),
         RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
-    }
-
-    let resolved = snapshot_query(context.analysis(), cancel_token, move |session| {
-        let uri = uri.clone()?;
-        let path = uri_to_file_path(&uri)?;
-        let summary = session.index().summary(&path)?;
-        let fact = eligible_functions(&summary.declarations).find(|fact| {
-            fact.name_range.start_offset == data.name_start
-                && fact.name_range.end_offset() == data.name_end
-        })?;
-        let Known::Yes(places) = references::places_of(session, fact, path.clone(), false) else {
-            // Unknown is not a reason to erase a lens: the anchor is still valid, and the next refresh asks again.
-            return Some(lens);
-        };
-        let places = locations_of(session, &places);
-        lens.command = the_command(client, &uri, lens.range.start, places.clone(), places.len());
-        lens.data = None;
-        Some(lens)
-    })
-    .await;
-
-    match resolved {
         RequestOutcome::Missing => {
-            RequestOutcome::Cancelled(context::CancelSource::ContentModified)
+            return RequestOutcome::Cancelled(context::CancelSource::ContentModified);
         }
-        other => other,
+        RequestOutcome::Failed { code, message } => {
+            return RequestOutcome::Failed { code, message };
+        }
     }
 }
 
@@ -384,6 +315,7 @@ fn locations_of_in_snapshot(
     locations
 }
 
+#[cfg(test)]
 fn locations_of<F: FileProvider + Clone>(
     session: &Session<F>,
     places: &[(std::path::PathBuf, SourceRange)],
