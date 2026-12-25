@@ -293,7 +293,14 @@ impl CppSnapshot {
 
     pub fn all_summaries(&self) -> Option<Vec<(PathBuf, Arc<FileSummary>)>> {
         self.workspace_files_input()?;
-        Some(index::project::ProjectIndex::from_snapshot(self).all_summaries())
+        let identity = workspace_identity(self.db(), self.workspace_identity_input()?);
+        let mut summaries = Vec::new();
+        for key in identity.order.values() {
+            let input = self.file_summary_input(key)?;
+            let summary = file_summary(self.db(), input);
+            summaries.push((summary.path.clone(), summary));
+        }
+        Some(summaries)
     }
 
     pub fn definitions_at(
@@ -320,9 +327,7 @@ impl CppSnapshot {
     }
 
     pub fn returns_spelling_of(&self, fact: &DeclFact) -> Option<String> {
-        index::project::ProjectIndex::from_snapshot(self)
-            .returns_spelling_of(fact)
-            .map(|spelling| spelling.to_string())
+        fact.returns.computed().map(|spelling| spelling.to_string())
     }
 
     /// Snapshot equivalent of `Session::type_at` for the straightforward typed-expression path. `None` means the
