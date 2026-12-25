@@ -53,6 +53,7 @@ use cpp_code_analysis::ProjectDefinition;
 use cpp_code_analysis::ProjectDefinitions;
 use cpp_code_analysis::doc;
 use cpp_code_analysis::file;
+use cpp_code_analysis::file::view::TokensOf;
 use cpp_code_analysis::sema;
 use cpp_code_analysis::{DiskFiles, Known, Session};
 use lsp_types::{
@@ -109,8 +110,9 @@ pub async fn on_goto_definition_handler(
             let view = snapshot.view(&path)?;
             let offset = offset_at_position(&view, snapshot_position)?;
             let in_the_file = file_offset_at_position(&view, snapshot_position)?;
-            if matches!(snapshot.header_at(&view, in_the_file)?, Known::Yes(_)) {
-                return None;
+            if let Known::Yes(header) = snapshot.header_at(&view, in_the_file)? {
+                return location_of_a_file_in_snapshot(&snapshot, &header)
+                    .map(GotoDefinitionResponse::Scalar);
             }
             if view.root.descendants().any(|node| {
                 let range = node.text_range();
@@ -123,7 +125,12 @@ pub async fn on_goto_definition_handler(
             }
             let source = view.written_text().unwrap_or(&view.source);
             if doc::target_at(source, in_the_file.get()).is_some() {
-                return None;
+                return definition_of_a_documentation_link_in_snapshot(
+                    &snapshot,
+                    &view,
+                    in_the_file,
+                )
+                .map(GotoDefinitionResponse::Scalar);
             }
             let id = snapshot.file_id_for_path(&path)?;
             let written = snapshot.written_file(id)?;
@@ -137,7 +144,12 @@ pub async fn on_goto_definition_handler(
                     .source
                     .get(token.range.start_offset..token.range.end_offset())?;
                 if !snapshot.files_defining_macro(name)?.is_empty() {
-                    return None;
+                    return macro_definition_location_in_snapshot(
+                        &snapshot,
+                        &written.tokens,
+                        in_the_file,
+                    )
+                    .map(GotoDefinitionResponse::Scalar);
                 }
             }
             let Known::Yes(found) = snapshot.definitions_at(&view, offset)? else {
@@ -427,6 +439,77 @@ fn location_of_a_file(session: &Session<DiskFiles>, header: &HeaderTarget) -> Op
         uri,
         range: Range::new(lsp_types::Position::new(0, 0), end),
     })
+}
+
+/// **The definition under a header name** — a snapshot-native counterpart of the Session helper.
+fn location_of_a_file_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    header: &HeaderTarget,
+) -> Option<Location> {
+    let uri = path_to_uri(&header.resolved)?;
+    let file = snapshot.file(snapshot.file_id_of_path(&header.resolved)?)?;
+    let end_of_the_first_line = file
+        .text
+        .find('\n')
+        .map_or_else(|| file.text.len(), |newline| newline + 1);
+    let end = position_in_file(&file, end_of_the_first_line)?;
+    Some(Location {
+        uri,
+        range: Range::new(lsp_types::Position::new(0, 0), end),
+    })
+}
+
+fn macro_definition_location_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    written: &TokensOf,
+    offset: file::coordinates::FileOffset,
+) -> Option<Location> {
+    let at = offset.get();
+    let token = written.tokens.iter().find(|token| {
+        token.kind == cpp_parser::CppTokenKind::Identifier
+            && token.range.start_offset <= at
+            && at < token.range.end_offset()
+    })?;
+    let name = written
+        .source
+        .get(token.range.start_offset..token.range.end_offset())?;
+    let Known::Yes(found) = snapshot.macro_definition(name, &written.path, at)? else {
+        return None;
+    };
+    let uri = path_to_uri(&found.file)?;
+    let declaring = snapshot.file(snapshot.file_id_of_path(&found.file)?)?;
+    Some(Location {
+        uri,
+        range: Range::new(
+            position_in_file(&declaring, found.fact.range.start_offset)?,
+            position_in_file(&declaring, found.fact.range.end_offset())?,
+        ),
+    })
+}
+
+fn definition_of_a_documentation_link_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    view: &FileView,
+    in_the_file: file::coordinates::FileOffset,
+) -> Option<Location> {
+    let target = doc::target_at(
+        view.written_text().unwrap_or(&view.source),
+        in_the_file.get(),
+    )?;
+    let spelling = target.spelled_for_a_lookup();
+    if let Some(Known::Yes(found)) = snapshot.definition_by_name(spelling, &view.path) {
+        let (file, fact) = snapshot.definition_parts(&found)?;
+        let declaring = snapshot.file(snapshot.file_id_of_path(&file)?)?;
+        return Some(Location {
+            uri: path_to_uri(&file)?,
+            range: Range::new(
+                position_in_file(&declaring, fact.name_range.start_offset)?,
+                position_in_file(&declaring, fact.name_range.end_offset())?,
+            ),
+        });
+    }
+    let written = snapshot.written_file(snapshot.file_id_of_path(&view.path)?)?;
+    macro_definition_location_in_snapshot(snapshot, &written.tokens, in_the_file)
 }
 
 /// **Where the symbol a documentation comment names is declared** — Rust's ``[`Widget::grow`]``.
