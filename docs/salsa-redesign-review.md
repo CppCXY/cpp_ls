@@ -109,3 +109,10 @@ lock-removal claim. W6 is the larger read-layer refactor that removes the need f
 
 Until step 5, the goal is not complete and claims that handler reads are snapshot-backed must be qualified: the code
 exists, but it depends on W1–W6 and is not an acceptable design.
+
+
+## Round 45 W6/W7 status audit
+
+After the W7 migrations, the snapshot-first handlers with a remaining `snapshot_query` fallback are `definition` (function-overload ordering and header-unit context) and `signatureHelp` (function signature inference). The other Session-lock request paths have no snapshot read path yet: hover, completion, code actions, document diagnostics, file context, inlay hints, semantic tokens, switch header context, and switch source header. Their analysis APIs still take `&Session` or `&ProjectIndex` and rely on type inference / project configuration that is not yet published as snapshot inputs, so the next W6 slice is to move those read layers behind snapshot-native inputs rather than adding more handler fallbacks.
+
+`ProjectIndex` still has host-locking read methods for Session fallbacks (visibility walk, macro environment, postings, summaries, includes, cooked states); those locks are acceptable only while the above fallbacks exist and disappear with W8.
