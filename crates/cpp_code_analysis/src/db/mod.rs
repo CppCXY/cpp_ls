@@ -1295,7 +1295,7 @@ impl CppDatabaseHost {
     pub fn put_default_macros(&mut self, macros: &include::graph::Marked) {
         let macros = Arc::new(macros.clone());
         if let Some(input) = self.default_macros {
-            if !Arc::ptr_eq(input.macros(&self.db), &macros) {
+            if input.macros(&self.db).as_ref() != macros.as_ref() {
                 input.set_macros(&mut self.db).to(macros);
             }
         } else {

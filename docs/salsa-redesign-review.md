@@ -4,12 +4,14 @@ This review replaces the "transient `ProjectIndex` from a snapshot" design used 
 design is not an optimisation and must not be extended. The current tree is at commit `9a8256fe`; the experiments
 below were reverted, so no frozen-database or second-host code is left behind.
 
-Current progress: **W1 is implemented.** The controller passes its `CppDatabaseHost` into Session construction
-(`Session::open_with_config_file_and_database` / `Session::with_config_and_database`), the Session never creates or
-swaps a text host, and the direct probe `snapshot_reads_see_the_indexed_overlay_workspace` passes. Because the old
-snapshot-handler fast paths depend on W2–W6, `snapshot_database_query` is temporarily gated off (W10); all handlers
-therefore use the old Session path until the snapshot-native read layer replaces them. **W3, W4 and W5 are removed**:
-all nine handler `with_read_index` calls and the API are gone; macro definition lookup, member facts/spellings,
+Current progress: **W1 and W10 are implemented.** The controller passes its `CppDatabaseHost` into Session
+construction (`Session::open_with_config_file_and_database` / `Session::with_config_and_database`), the Session never
+creates or swaps a text host, and the direct probe `snapshot_reads_see_the_indexed_overlay_workspace` passes. The
+snapshot-handler gate (W10) has been deleted and the fast paths are active again: the deadlock was not inherent to
+the handler paths but to `CppDatabaseHost::put_default_macros` taking a Salsa write on a transient read host even
+when the macro table was unchanged (pointer equality on a fresh `Arc`). It now compares the value and writes only on a
+real change; the full cpp_ls suite passes with snapshot handlers enabled. **W3, W4 and W5 are removed**: all nine
+handler `with_read_index` calls and the API are gone; macro definition lookup, member facts/spellings,
 `every_fact_named`, `name_references` and class narrowing read the snapshot directly. `SnapshotFiles` shares source
 `Arc<str>` values instead of cloning a `CppSnapshot`, and `CppSnapshot` is no longer `Clone`. **W2 has 7 remaining
 `ProjectIndex::from_snapshot(self)` call sites.** W2/W6–W9 remain to be removed.
@@ -81,7 +83,7 @@ Counts are `rg` counts at `9a8256fe`.
 | W7 | Snapshot-first handlers fall back to Session read lock | **16** handler files use `snapshot_database_query`; **35** `snapshot_query(` calls across **26** handler files | `src/handlers/**` | Snapshot inputs were incomplete/dormant and the old path was kept as safety net | Once the snapshot read layer is real, each handler has one path only. Delete its `snapshot_query`/Session fallback in the same slice as its read query rewrite. Do not add more snapshot-first fallbacks. |
 | W8 | Outer `RwLock<Option<Session>>` | **1** `AnalysisState.inner` cell | `src/context/analysis_state.rs` | Legacy request read lock and controller access | Remove after W1–W7: updates use the single writer queue; requests receive `CppSnapshot` and never acquire this lock. |
 | W9 | `CppSnapshot` carries 19 copied input-handle table fields and host snapshots copy them into the transient facade | **19** fields in `CppSnapshot`; `CppDatabaseHost::from_snapshot` copies them | `src/db/mod.rs` | Input handles live in host-owned `Arc<HashMap<...>>` tables instead of Salsa-governed published state | Keep only cheap `Arc` handles on the real snapshot; keep one published-input owner in the controller/Salsa rather than recreating them in a second host. |
-| W10 | Snapshot-handler integration was temporarily disabled while W1 is activated and the read layer is rebuilt | **1** const gate in `snapshot_database_query` | `src/context/query_runner.rs` | The old handler snapshot paths depend on W2–W6; with one real host they hit the invalid transient facade | Delete once the snapshot-native read queries and one handler slice are green; it must not become a permanent switch. Keep the old Session path as the active path meanwhile, so the server stays green. |
+| W10 | Snapshot-handler integration gate | **done** — gate deleted | `src/context/query_runner.rs` | Temporary shield while the single-host change exposed write-on-read deadlocks in the transient facade | Removed: `put_default_macros` now compares values, so a transient read host does not enter Salsa write path for an unchanged macro table; snapshot handlers are active and the full suite is green. |
 
 W1 is the prerequisite: without one shared host the other snapshot readers never see published index data. W2–W5
 are the temporary facade that made the handler pass look complete and must be removed before any performance or

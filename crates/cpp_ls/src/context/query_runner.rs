@@ -106,15 +106,6 @@ where
     T: Send + Sync + 'static,
     F: FnOnce(CppSnapshot) -> Option<T> + Send + 'static,
 {
-    // **Temporarily disabled while the read layer is rebuilt without W2–W6.** The old handler paths depend on a
-    // transient ProjectIndex that opens another Salsa handle on the request worker; after the single-host change
-    // those snapshots see real summaries for the first time and expose that invalid facade. Keep the Session path
-    // as the only active path until the replacement takes `&CppSnapshot`; then delete this switch and each fallback.
-    const SNAPSHOT_HANDLERS_ENABLED: bool = false;
-    if !SNAPSHOT_HANDLERS_ENABLED {
-        return RequestOutcome::Missing;
-    }
-
     if cancel_token.is_cancelled() {
         return RequestOutcome::Cancelled(CancelSource::Client);
     }

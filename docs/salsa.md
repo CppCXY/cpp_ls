@@ -438,6 +438,7 @@ the query layer; do not add another handle/copy to bridge the gap.
 The shared host is now established at construction: `AnalysisState::build_session` calls
 `Session::open_with_config_file_and_database`, and `Session::attach_database` is deleted. A request snapshot now sees
 the indexed identities and summaries published by the writer (`snapshot_reads_see_the_indexed_overlay_workspace`).
-The old snapshot-handler fast paths still contain W2–W6, so they are temporarily gated off in
-`snapshot_database_query` (W10) and every handler uses its existing Session path until the snapshot-native read layer
-replaces them. Do not delete the outer Session `RwLock` yet.
+The old snapshot-handler fast paths still contain W2–W6, but they are active again: the observed deadlock was
+`CppDatabaseHost::put_default_macros` writing to a transient host even when the macro table was unchanged. It now
+compares the value and skips that write; the full cpp_ls suite is green with snapshot handlers enabled. Do not delete
+the outer Session `RwLock` yet.
