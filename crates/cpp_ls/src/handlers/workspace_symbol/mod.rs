@@ -34,7 +34,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{path_to_uri, position_in_file, symbol_kind};
 
 /// How many symbols one search answers with.
@@ -49,6 +51,50 @@ pub async fn on_workspace_symbol(
     cancel_token: CancellationToken,
 ) -> RequestOutcome<WorkspaceSymbolResponse> {
     let query = params.query;
+
+    let snapshot_query_text = query.clone();
+    let snapshot_answer = snapshot_database_query(
+        context.analysis(),
+        cancel_token.clone(),
+        move |snapshot| {
+            let mut found = snapshot.symbols_matching(&snapshot_query_text, SYMBOL_LIMIT + 1)?;
+            if found.len() > SYMBOL_LIMIT {
+                found.truncate(SYMBOL_LIMIT);
+                log::info!(
+                    "`{snapshot_query_text}` matches more than {SYMBOL_LIMIT} symbols; the client was given the first ones"
+                );
+            }
+            let mut symbols = Vec::new();
+            for symbol in found {
+                let held = snapshot.file(snapshot.file_id_for_path(&symbol.file)?)?;
+                let (Some(uri), Some(start), Some(end)) = (
+                    path_to_uri(&symbol.file),
+                    position_in_file(&held, symbol.fact.name_range.start_offset),
+                    position_in_file(&held, symbol.fact.name_range.end_offset()),
+                ) else {
+                    return None;
+                };
+                symbols.push(WorkspaceSymbol {
+                    name: symbol.fact.name.to_string(),
+                    kind: symbol_kind(symbol.fact.kind),
+                    tags: None,
+                    container_name: symbol.fact.scope.clone().map(|scope| scope.to_string()),
+                    location: OneOf::Left(Location {
+                        uri,
+                        range: lsp_types::Range::new(start, end),
+                    }),
+                    data: None,
+                });
+            }
+            Some(WorkspaceSymbolResponse::Nested(symbols))
+        },
+    )
+    .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(answer) => return RequestOutcome::Ready(answer),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     // No `prepare`: the session index is what the search reads, and a file nobody has read is not in it — reading
     // one file into the VFS would not change the answer.

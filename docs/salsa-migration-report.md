@@ -122,3 +122,9 @@ spans 与 text，缺失 rendering 时才回退到原 Session 路径（并保留�
 新增 `CppSnapshot::summary` / `module_interfaces` 与纯函数 `module_imports_from_snapshot`。documentLink 的
 include 与可解析的 module imports 先由 snapshot 回答；当某条 module import 需要 file-system module scanner
 才能解析时回退 Session scanner 路径。include 本身完全由 snapshot 的 written tokens + summary 回答。
+
+## Step 4 扩展：workspace/symbol 与 transient snapshot index
+
+新增 `ProjectIndex::from_snapshot`（从 `CppSnapshot` 建一个私有 host snapshot 的 transient index）以及
+`CppSnapshot::symbols_matching`。`workspace/symbol` 先在 snapshot index 上搜索并只从 snapshot source 取文件位置；
+不能回答时再回退 Session。另修复了 hover 单元测试里长期存在的 owned summary 借用错误以便 `cargo test -p cpp_ls --lib` 能编译。

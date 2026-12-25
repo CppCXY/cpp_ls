@@ -4475,15 +4475,14 @@ export module geometry:shapes;
             session.advance(64);
         }
 
-        let fact = session
+        let summary = session
             .index()
             .summary(std::path::Path::new("/p/wincon.h"))
-            .and_then(|summary| {
-                summary
-                    .declarations
-                    .iter()
-                    .find(|declaration| &*declaration.name == "SetConsoleOutputCP")
-            })
+            .expect("the summary");
+        let fact = summary
+            .declarations
+            .iter()
+            .find(|declaration| &*declaration.name == "SetConsoleOutputCP")
             .expect("the declaration")
             .clone();
         let written_returns = session

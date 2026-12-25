@@ -305,6 +305,9 @@ Known temporary compromises which must be removed, not extended:
 - `CppSnapshot::summary` and `module_interfaces` expose published summary/include facts and the pure interface-unit
   map. `module_imports_from_snapshot` maps module import names to file links purely; `textDocument/documentLink`
   uses this snapshot path, falling back to Session only when a module import needs the file-system module scanner.
+- A transient `ProjectIndex::from_snapshot` (backed by a private host snapshot copy) lets pure index queries run
+  from a request snapshot; `CppSnapshot::symbols_matching` uses it for `workspace/symbol`, with placement from
+  snapshot sources and fallback to Session when the read index cannot answer.
 
 ## Migration inventory
 

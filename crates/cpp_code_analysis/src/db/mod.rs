@@ -188,6 +188,13 @@ impl CppSnapshot {
         Arc::new(interfaces)
     }
 
+    /// Workspace symbol search over a transient read-only ProjectIndex facade sharing this snapshot.
+    pub fn symbols_matching(&self, query: &str, limit: usize) -> Option<Vec<crate::ProjectSymbol>> {
+        self.workspace_files_input()?;
+        let index = crate::index::project::ProjectIndex::from_snapshot(self);
+        Some(index.symbols_matching(query, limit))
+    }
+
     pub fn file_summary_input(&self, path: &str) -> Option<FileSummaryInput> {
         self.summaries.get(path).copied()
     }
@@ -339,6 +346,35 @@ impl Default for CppDatabaseHost {
 impl CppDatabaseHost {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A read-only host clone for a transient `ProjectIndex` facade: all inputs, a private Salsa snapshot, and no
+    /// controller queues. Queries may allocate local synthetic data, but they cannot mutate the live host.
+    pub(crate) fn from_snapshot(snapshot: &CppSnapshot) -> Self {
+        Self {
+            db: snapshot.db.clone(),
+            sources: Arc::clone(&snapshot.sources),
+            renderings: Arc::clone(&snapshot.renderings),
+            rendering_hashes: HashMap::new(),
+            macro_environments: HashMap::new(),
+            file_summaries: Arc::clone(&snapshot.summaries),
+            cooked_readings: Arc::clone(&snapshot.cooked),
+            unit_closures: Arc::clone(&snapshot.unit_closures),
+            unit_closures_table: snapshot.unit_closures_table,
+            root_macros: snapshot.root_macros,
+            default_macros: None,
+            workspace_files: snapshot.workspace_files,
+            workspace_file_map: snapshot.workspace_file_map,
+            workspace_identity: snapshot.workspace_identity,
+            formatter: snapshot.formatter,
+            workspace_cooked_map: snapshot.workspace_cooked_map,
+            cooked_states: Arc::clone(&snapshot.cooked_states),
+            declaration_shapes: Arc::clone(&snapshot.declaration_shapes),
+            cooked_shapes: Arc::clone(&snapshot.cooked_shapes),
+            module_interface_overrides: snapshot.module_interface_overrides,
+            rendering_order: VecDeque::new(),
+            texts: HashMap::new(),
+        }
     }
 
     /// The read-only view a request uses. The returned database clone prevents a concurrent input write until it

@@ -239,6 +239,16 @@ impl ProjectIndex {
         }
     }
 
+    /// A transient read-only facade for one `CppSnapshot`: shares the snapshot inputs and has private controller
+    /// queues, so pure index queries can run without the Session lock.
+    pub(crate) fn from_snapshot(snapshot: &crate::db::CppSnapshot) -> Self {
+        let mut index = Self::new();
+        index.database = Arc::new(std::sync::Mutex::new(
+            crate::db::CppDatabaseHost::from_snapshot(snapshot),
+        ));
+        index
+    }
+
     /// Install the immutable implicit declarations for the compilation's compiler mode.
     ///
     /// Called while a `SummaryStore` is being constructed, before any query can observe it. Keeping this separate
