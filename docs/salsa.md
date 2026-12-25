@@ -311,6 +311,8 @@ Known temporary compromises which must be removed, not extended:
 - Snapshot definition helpers (`definition_by_name`, `definition_parts`, `all_summaries`) feed snapshot versions of
   `typeHierarchy/supertypes` and `subtypes`; `CppSnapshot::definitions_at` runs `definitions_across_files` over the
   transient snapshot index and snapshot views, so `prepareTypeHierarchy` also takes the snapshot path first.
+- `textDocument/implementation` scans snapshot summaries/definitions through `CppSnapshot::definitions_at` and
+  `all_summaries`; its response locations are positioned from snapshot sources, with the old Session path as fallback.
 
 ## Migration inventory
 

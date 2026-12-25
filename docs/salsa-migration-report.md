@@ -139,3 +139,8 @@ include 与可解析的 module imports 先由 snapshot 回答；当某条 module
 
 新增 `CppSnapshot::definitions_at(view, offset)`：在 transient snapshot index 上运行 `definitions_across_files`，
 `declaring` 回调用 snapshot view。`prepareTypeHierarchy` 也改为 snapshot-first，snapshot 不能给出 item 时回退 Session。
+
+## Step 4 扩展：implementation
+
+`textDocument/implementation` 新增 snapshot 版本 definitions_of / implementations_of：使用 snapshot definitions、
+all_summaries 与 source 位置；snapshot 不能回答时回退原 Session 实现。

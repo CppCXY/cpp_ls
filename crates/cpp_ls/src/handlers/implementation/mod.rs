@@ -28,6 +28,7 @@
 use crate::handlers;
 use cpp_code_analysis::DeclKind;
 use cpp_code_analysis::FileView;
+use cpp_code_analysis::db::CppSnapshot;
 use cpp_code_analysis::file;
 use cpp_code_analysis::{FileProvider, Known, Session};
 use cpp_parser::SourceRange;
@@ -38,7 +39,9 @@ use lsp_types::{
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{offset_at_position, path_to_uri, position_in_file, uri_to_file_path};
 
 pub async fn on_goto_implementation(
@@ -48,6 +51,42 @@ pub async fn on_goto_implementation(
 ) -> RequestOutcome<GotoImplementationResponse> {
     let uri = params.text_document_position_params.text_document.uri;
     let position = params.text_document_position_params.position;
+
+    let snapshot_uri = uri.clone();
+    let snapshot_position = position.clone();
+    let snapshot_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&snapshot_uri)?;
+            let view = snapshot.view(&path)?;
+            let offset = offset_at_position(&view, snapshot_position)?;
+            let Known::Yes(defined) = snapshot.definitions_at(&view, offset)? else {
+                return None;
+            };
+            let name = snapshot
+                .definition_parts(defined.found.first()?)?
+                .1
+                .name
+                .clone();
+            let mut found = definitions_of_snapshot(&snapshot, &view, offset.get());
+            found.extend(implementations_of_snapshot(&snapshot, &name));
+            let mut seen: Vec<(String, String)> = Vec::new();
+            found.retain(|location| {
+                let key = (location.uri.to_string(), format!("{:?}", location.range));
+                if seen.contains(&key) {
+                    false
+                } else {
+                    seen.push(key);
+                    true
+                }
+            });
+            (!found.is_empty()).then_some(GotoImplementationResponse::Array(found))
+        })
+        .await;
+    match snapshot_answer {
+        RequestOutcome::Ready(found) => return RequestOutcome::Ready(found),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+    }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
@@ -185,6 +224,139 @@ pub fn definitions_of<F: FileProvider + Clone>(
         }
     }
     locations
+}
+
+fn definitions_of_snapshot(
+    snapshot: &CppSnapshot,
+    view: &FileView,
+    offset: usize,
+) -> Vec<Location> {
+    let Some(Known::Yes(found)) =
+        snapshot.definitions_at(view, file::coordinates::ReadingOffset::new(offset))
+    else {
+        return Vec::new();
+    };
+    let owner = handlers::references::the_class_the_cursor_is_in(&view.scopes, &view.root, offset);
+    let mut wanted: Vec<(String, Option<String>)> = found
+        .found
+        .iter()
+        .filter_map(|definition| {
+            let (_, fact) = snapshot.definition_parts(definition)?;
+            (fact.kind == DeclKind::Function).then(|| (fact.name.to_string(), owner.clone()))
+        })
+        .collect();
+    wanted.sort();
+    wanted.dedup();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let mut locations = Vec::new();
+    let summaries = snapshot.all_summaries().unwrap_or_default();
+    for (path, summary) in &summaries {
+        let held = snapshot
+            .file_id_for_path(path)
+            .and_then(|id| snapshot.file(id));
+        for fact in &summary.declarations {
+            if fact.kind != DeclKind::Function {
+                continue;
+            }
+            if !wanted.iter().any(|(name, scope)| {
+                fact.name == *name && the_same_class(fact.scope.as_deref(), scope.as_deref())
+            }) {
+                continue;
+            }
+            if !fact.definition {
+                let ends_with_a_body = held.as_ref().is_some_and(|held| {
+                    held.text
+                        .get(fact.range.start_offset..fact.range.end_offset())
+                        .is_some_and(|declaration| declaration.trim_end().ends_with('}'))
+                });
+                if !ends_with_a_body {
+                    continue;
+                }
+            }
+            push_location_in_snapshot(snapshot, path, fact.name_range, &mut locations);
+        }
+    }
+    locations
+}
+
+fn implementations_of_snapshot(snapshot: &CppSnapshot, name: &str) -> Vec<Location> {
+    let summaries = snapshot.all_summaries().unwrap_or_default();
+    let mut owners = Vec::new();
+    for (_, summary) in &summaries {
+        for fact in &summary.declarations {
+            if fact.name == name
+                && let Some(scope) = fact.scope.as_deref()
+            {
+                owners.push(last_segment(scope).to_string());
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let mut derived = Vec::new();
+    for (path, summary) in &summaries {
+        for fact in &summary.declarations {
+            let derives_from_the_name = fact.bases().iter().any(|base| {
+                let segment = last_segment(base);
+                segment == name || owners.iter().any(|owner| owner == segment)
+            });
+            if derives_from_the_name {
+                derived.push(fact.name.to_string());
+                push_location_in_snapshot(snapshot, path, fact.name_range, &mut found);
+            }
+        }
+    }
+    if derived.is_empty() {
+        return found;
+    }
+    for (path, summary) in &summaries {
+        for fact in &summary.declarations {
+            if fact.name != name {
+                continue;
+            }
+            let Some(scope) = fact.scope.as_deref() else {
+                continue;
+            };
+            if derived.iter().any(|class| class == last_segment(scope)) {
+                push_location_in_snapshot(snapshot, path, fact.name_range, &mut found);
+            }
+        }
+    }
+    found
+}
+
+fn push_location_in_snapshot(
+    snapshot: &CppSnapshot,
+    path: &std::path::Path,
+    range: SourceRange,
+    found: &mut Vec<Location>,
+) {
+    let Some(uri) = path_to_uri(path) else {
+        return;
+    };
+    let at_the_top = Location {
+        uri: uri.clone(),
+        range: Range::default(),
+    };
+    let position = snapshot
+        .file_id_for_path(path)
+        .and_then(|id| snapshot.file(id))
+        .and_then(|file| {
+            let start = position_in_file(&file, range.start_offset)?;
+            let end = position_in_file(&file, range.end_offset())?;
+            Some(Range { start, end })
+        });
+    let location = match position {
+        Some(range) => Location { uri, range },
+        None => at_the_top,
+    };
+    if !found
+        .iter()
+        .any(|held| held.uri == location.uri && held.range == location.range)
+    {
+        found.push(location);
+    }
 }
 
 /// **Are these two spellings the same class?** — compared by their last segment, which is the rule this handler already
