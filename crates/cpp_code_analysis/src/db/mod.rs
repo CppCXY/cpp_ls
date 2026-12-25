@@ -554,11 +554,20 @@ impl CppSnapshot {
         let name = written
             .source
             .get(token.range.start_offset..token.range.end_offset())?;
-        let index = index::project::ProjectIndex::from_snapshot(self);
         let files = self.snapshot_files();
-        Some(index::references::macro_references(
-            &index,
+        Some(index::references::macro_references_with(
             &files,
+            |name| self.files_defining_macro(name).unwrap_or_default(),
+            |path| self.includers_of(path).unwrap_or_default(),
+            |path| self.summary(path),
+            |name, path| {
+                self.macro_environment(name, path).unwrap_or_else(|| {
+                    index::project::MacroEnvironment {
+                        name: name.to_string(),
+                        candidates: Vec::new(),
+                    }
+                })
+            },
             name,
             ReferenceBudget::default(),
         ))

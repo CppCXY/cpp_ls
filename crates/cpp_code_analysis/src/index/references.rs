@@ -38,6 +38,7 @@ use crate::summary;
 use cpp_parser::lex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use cpp_parser::{CppLexer, CppTokenKind, LexerConfig, SourceRange};
 
@@ -225,7 +226,29 @@ pub fn macro_references<F: FileProvider>(
     name: &str,
     budget: ReferenceBudget,
 ) -> Known<MacroReferences> {
-    let definers = files_defining(index, name);
+    macro_references_with(
+        files,
+        |name| index.files_defining_macro(name),
+        |path| index.includers_of(path),
+        |path| index.summary(path),
+        |name, path| index.macro_environment(name, path),
+        name,
+        budget,
+    )
+}
+
+/// [`macro_references`] over injected summary/environment/include readers. Both the controller facade and
+/// `CppSnapshot` run the same candidate and lexical checks without constructing another `ProjectIndex`.
+pub(crate) fn macro_references_with<F: FileProvider>(
+    files: &F,
+    files_defining: impl Fn(&str) -> Vec<PathBuf>,
+    includers: impl Fn(&std::path::Path) -> Vec<PathBuf>,
+    summary: impl Fn(&std::path::Path) -> Option<Arc<crate::FileSummary>>,
+    macro_environment: impl Fn(&str, &std::path::Path) -> crate::index::project::MacroEnvironment,
+    name: &str,
+    budget: ReferenceBudget,
+) -> Known<MacroReferences> {
+    let definers = files_defining(name);
 
     if definers.is_empty() {
         return Known::Unknown(UnknownReason::NotDeclaredHere(Box::from(name)));
@@ -241,12 +264,11 @@ pub fn macro_references<F: FileProvider>(
         unreadable: Vec::new(),
     };
 
-    for path in candidates(index, &definers, budget, &mut answer) {
+    for path in candidates(&definers, budget, &mut answer, &includers) {
         // The facts first, and they do not depend on the text: a `#define` is a reference to its own name by
         // definition, and a file that writes one necessarily contains the name — but reading the facts first keeps
         // the two halves of the answer independent of the order they are discovered in.
-        let mut references: Vec<Reference> = index
-            .summary(&path)
+        let mut references: Vec<Reference> = summary(&path)
             .map(|summary| {
                 summary
                     .macros
@@ -299,7 +321,7 @@ pub fn macro_references<F: FileProvider>(
             // `macro_definition` per hit instead was the first version of this function, and the measurement is what
             // killed it: 4 079 hits in one file, each walking the include graph, took **3.8 s** — for an answer
             // whose every input was the same walk. Lexing those files took 15 ms.
-            let environment = index.macro_environment(name, &path);
+            let environment = macro_environment(name, &path);
 
             for range in identifiers(&text, name) {
                 if claimed.contains(&(range.start_offset, range.end_offset())) {
@@ -351,21 +373,16 @@ pub fn macro_references<F: FileProvider>(
     Known::Yes(answer)
 }
 
-/// The files whose own `#define`s are what the name means somewhere.
-fn files_defining(index: &ProjectIndex, name: &str) -> Vec<PathBuf> {
-    index.files_defining_macro(name)
-}
-
 /// The files that could use the name: the definers, and everything that transitively includes one.
 ///
 /// The walk is over **reverse** include edges — the ones the index derives — because the question is the
 /// opposite of the one an include answers: not "what does this file see" but "who sees this file". A file reached
 /// twice is one file, which is what makes a diamond cheap and a cycle terminate.
 fn candidates(
-    index: &ProjectIndex,
     definers: &[PathBuf],
     budget: ReferenceBudget,
     answer: &mut MacroReferences,
+    includers: impl Fn(&std::path::Path) -> Vec<PathBuf>,
 ) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -382,7 +399,7 @@ fn candidates(
         }
 
         found.push(path.clone());
-        pending.extend(index.includers_of(&path));
+        pending.extend(includers(&path));
     }
 
     // Path order, so that a second run answers in the same order: `includers_of` is a `BTreeSet` and the queue is
