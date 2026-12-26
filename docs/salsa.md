@@ -442,3 +442,14 @@ The old snapshot-handler fast paths still contain W2–W6, but they are active a
 `CppDatabaseHost::put_default_macros` writing to a transient host even when the macro table was unchanged. It now
 compares the value and skips that write; the full cpp_ls suite is green with snapshot handlers enabled. Do not delete
 the outer Session `RwLock` yet.
+
+## 2026-12-26 post-audit status
+
+The code and evidence are in [salsa-migration-audit.md](salsa-migration-audit.md) (working-tree audit note) and the
+migration report. Fixed since the audit: evicted-rendering liveness, Eq/backdating for 35 of 40 tracked queries,
+content-based publication of the workspace tables, the immortal NameSetKey leak, snapshot line-index reuse,
+default-macro publication moved out of read queries, duplicate workspace-id registration fast paths, and a
+per-request snapshot FileProvider cache. Still open: first-registration WorkspaceIdentity COW, the remaining W6
+host-lock read methods, the 13 snapshot_query fallbacks (hover/completion/inlay/semantic tokens/code action/
+diagnostics/file context are still Session-only), and the outer W8 RwLock. Note that this document's older
+"Step 4 started" sections below are historical and superseded by the review/audit.

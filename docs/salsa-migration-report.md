@@ -2,6 +2,26 @@
 
 日期：2026-12-24（基于当前 `salsa` 分支工作树）
 
+## 2026-12-26 接手审计后的修复（在 `eb137e4b` 之后）
+
+- `77b5be44`：CppSnapshot liveness（逐出 rendering 的 handle 不再被当成空 FileView 返回）；34/40 tracked query 去
+  `no_eq`（VisibilityWalkResult/Seen/FileNamePostings/LineIndex 增加内容 Eq）；workspace_files/map/cooked map/
+  unit closure/override 发布改内容比较（新增 no-op publish 回归测试）；删除按整份词表 intern 的 `NameSetKey` 与
+  aggregate tracked query；`CppSnapshot::file` 复用 tracked `line_index`；`inactive_regions::publish` 在 await 前
+  释放 snapshot。
+- `130193bd`：重复 workspace-id 注册/sequence 查询的零拷贝快路径。
+- `733fdc78`：默认 macro 表在 `attach_database` 时发布一次，四个读 query 不再 `put_default_macros`（读路径不写
+  Salsa input）；fresh host 的 default-macro input 初始化为 `incomplete()`。
+- `f242ca2e`：注册/sequence 已确认变化后直接发布，去掉冗余的 `next != current` 全表比较。
+- `8038a09d`：TokensOf/WrittenFile 派生 Eq，`tokens_of`/`written_file` 去 no_eq（no_eq 只剩 5/40：
+  parsed_rendering、两个 macro environment、cooked_reading、cooked_readings_state）。
+- `f118121f`：snapshot 的 FileProvider map 用 OnceLock 每请求只建一次。
+
+**仍待办**（详见 docs/salsa-migration-audit.md）：首次 WorkspaceIdentity 注册的 O(N²) 发布模型；W6 其余 host-lock
+读方法；W7 的 13 处 snapshot_query（hover/completion/inlay_hint/semantic_token/code_action/diagnostics/
+file_context 完全 Session 路径，definition/signatureHelp 仍 fallback）；W8 外层 RwLock。新增的
+snapshot-native 语义查询层（CppSnapshot::type_at、classified_names 等）是 W7 剩余项的共同前提。
+
 ## 状态
 
 回答缓存迁移已经完成：`ProjectIndex` 不再持有 macro / visibility / guard / definition / type /
