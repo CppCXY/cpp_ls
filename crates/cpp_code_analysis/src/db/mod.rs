@@ -1768,6 +1768,19 @@ impl CppDatabaseHost {
     pub fn register_workspace_file_id(&mut self, path: &str, id: FileId) -> bool {
         let input = self.workspace_identity_input_mut();
         let current = Arc::clone(&input.identity(&self.db).0);
+        // **The answer without copying the maps.** Registration runs for every file a session loads (and again when
+        // an edit re-registers its id); each `Arc::make_mut` below deep-clones both maps because the input still
+        // holds the old Arc. A repeated pair is the common case and has nothing to publish, so answer it from the
+        // shared map before cloning. The rule is the one `WorkspaceIdentity::register_file_id` applies.
+        if index::project::fallback_sequence(id).is_some() {
+            return false;
+        }
+        if let Some(&known) = current.by_path.get(path) {
+            return known == id;
+        }
+        if let Some(known) = current.by_id.get(&id) {
+            return known == path;
+        }
         let mut next = (*current).clone();
         let accepted = next.register_file_id(path, id);
         if next != *current {
@@ -1813,6 +1826,11 @@ impl CppDatabaseHost {
     pub fn assign_workspace_sequence(&mut self, path: &str) -> u32 {
         let input = self.workspace_identity_input_mut();
         let current = Arc::clone(&input.identity(&self.db).0);
+        // Already numbered: `assign_sequence` would rewrite `order[sequence] = path` with the same value and find
+        // `next == current`. Answer from the shared map without deep-cloning it.
+        if let Some(&sequence) = current.sequence.get(path) {
+            return sequence;
+        }
         let mut next = (*current).clone();
         let sequence = next.assign_sequence(path);
         if next != *current {
