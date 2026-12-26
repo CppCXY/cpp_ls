@@ -179,6 +179,16 @@ impl ProjectIndex {
     /// Use the Session's shared Salsa host for summary publication (and, after the map removal, summary reads).
     pub(crate) fn attach_database(&mut self, database: Arc<std::sync::Mutex<db::CppDatabaseHost>>) {
         self.database = database;
+        // **Publish the default macro table once at attachment, not from every query that reads it.** The four
+        // read methods (`pure_visibility_walk`, `macro_environment`, `macro_names_in_force`, `macros_at`) each
+        // called `host.put_default_macros(&self.macros)` under their host lock: a read path that could write a
+        // Salsa input — and did so whenever the index was built with a table and attached to another host (the
+        // construction order in `Session::assemble`: `with_macros` runs before `attach_database`). Publish it here,
+        // once, where ownership moves to the shared host; a later change goes through `with_macros` which already
+        // publishes. Queries then only read.
+        if let Ok(mut host) = self.database.lock() {
+            host.put_default_macros(&self.macros);
+        }
     }
 
     /// **How many times the declaration set changed**, including a cooked reading that added or removed a fact.
@@ -393,7 +403,6 @@ impl ProjectIndex {
 
     fn pure_visibility_walk(&self, root: &str) -> Option<Arc<db::VisibilityWalkResult>> {
         let mut host = self.database.lock().ok()?;
-        host.put_default_macros(&self.macros);
         let root_macros = host.root_macros_input_or_empty();
         let default_macros = host.default_macros_input();
         let overrides = host.module_interface_overrides_input();
@@ -3652,7 +3661,6 @@ impl ProjectIndex {
                 candidates: Vec::new(),
             };
         };
-        host.put_default_macros(&self.macros);
         let root_macros = host.root_macros_input_or_empty();
         let default_macros = host.default_macros_input();
         let overrides = host.module_interface_overrides_input();
@@ -3701,7 +3709,6 @@ impl ProjectIndex {
         let Ok(mut host) = self.database.lock() else {
             return HashSet::new();
         };
-        host.put_default_macros(&self.macros);
         let root_macros = host.root_macros_input_or_empty();
         let default_macros = host.default_macros_input();
         let overrides = host.module_interface_overrides_input();
@@ -3741,7 +3748,6 @@ impl ProjectIndex {
         let Ok(mut host) = self.database.lock() else {
             return Marked::default();
         };
-        host.put_default_macros(&self.macros);
         let root_macros = host.root_macros_input_or_empty();
         let default_macros = host.default_macros_input();
         let overrides = host.module_interface_overrides_input();

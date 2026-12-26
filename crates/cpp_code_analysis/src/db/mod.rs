@@ -1470,9 +1470,13 @@ impl Default for CppDatabaseHost {
     fn default() -> Self {
         let db = RootDatabase::default();
         let root_macros = Some(RootMacrosInput::new(&db, Arc::new(HashMap::new())));
+        // **The empty table is unknown, not a complete empty world.** `Marked::default()` is the "everything is
+        // known and nothing is defined" answer; a brand-new host has heard no compilation, so it must be the
+        // conservative `incomplete()` state — the same state `ProjectIndex::new` starts from. Read methods no
+        // longer republish their own table, so the host's initial value has to agree with the index's.
         let default_macros = Some(DefaultMacrosInput::new(
             &db,
-            Arc::new(include::graph::Marked::default()),
+            Arc::new(include::graph::Marked::default().incomplete()),
         ));
         let module_interface_overrides = Some(ModuleInterfaceOverridesInput::new(
             &db,
