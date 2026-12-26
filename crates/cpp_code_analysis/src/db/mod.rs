@@ -114,6 +114,9 @@ pub struct CppSnapshot {
     db: RootDatabase,
     sources: Arc<HashMap<FileId, SourceFileInput>>,
     renderings: Arc<HashMap<FileId, RenderingInput>>,
+    /// Which of those rendering inputs hold a live value. The bounded input cache clears an evicted input's
+    /// value without removing its handle; a snapshot must not serve that cleared value as an empty file.
+    rendering_live: HashSet<FileId>,
     summaries: Arc<HashMap<String, FileSummaryInput>>,
     cooked: Arc<HashMap<(String, Option<u64>), CookedReadingInput>>,
     unit_closures: Arc<HashMap<String, UnitClosureInput>>,
@@ -159,11 +162,16 @@ impl CppSnapshot {
         self.sources.get(&id).copied()
     }
 
-    /// The per-file rendering input handle. The handle remains after the bounded input cache clears an unused
-    /// rendering value (it then carries an empty `RenderedCooked`); call `parsed_rendering` only after the current
-    /// rendering has been reinstalled via `put_rendering`.
+    /// The per-file rendering input handle, **only while the input carries a live rendering**. The handle itself
+    /// remains after the bounded input cache clears an unused rendering value (it then carries an empty
+    /// `RenderedCooked`), so the handle is not what a reader may ask for: `parsed_rendering` on a cleared input
+    /// would answer an empty `FileView`, which snapshot handlers treated as a real, empty file. Evicted inputs
+    /// answer `None` here — the missing rendering, never a made-up empty one. Reinstall it via `put_rendering`
+    /// (the Session's cook cache does this on demand); then this returns `Some` again.
     pub fn rendering(&self, id: FileId) -> Option<RenderingInput> {
-        self.renderings.get(&id).copied()
+        self.rendering_live
+            .contains(&id)
+            .then(|| self.renderings.get(&id).copied())?
     }
 
     /// The FileId registered for a client path, read from the snapshot's immutable identity table.
@@ -188,13 +196,16 @@ impl CppSnapshot {
     }
 
     /// The VFS-shaped snapshot of one published source: id, path, text and its line index.
+    ///
+    /// The line index comes from the tracked [`line_index`] query, not from a fresh parse: handlers ask for a
+    /// `VfsFile` once per result location, so rebuilding the index here made every location O(file bytes).
     pub fn file(&self, id: FileId) -> Option<VfsFile> {
         let input = self.source(id)?;
         let text = Arc::clone(input.text(self.db()));
         Some(VfsFile {
             id: input.id(self.db()),
             path: input.path(self.db()).clone(),
-            line_index: Arc::new(LineIndex::parse(&text)),
+            line_index: line_index(self.db(), input).clone(),
             text,
             open: input.open(self.db()),
         })
@@ -1405,6 +1416,9 @@ pub struct CppDatabaseHost {
     /// The written-text content hash each live RenderingInput was made from. Used by the controller to avoid
     /// serving a rendering after its source text changed; eviction removes the entry with the value.
     rendering_hashes: HashMap<FileId, u64>,
+    /// File ids whose rendering input currently carries a live `RenderedCooked` value. Cleared when the bounded
+    /// cache evicts; a snapshot copies it as a plain small set (at most 32 ids).
+    rendering_live: HashSet<FileId>,
     /// Macro environments published by the controller, keyed like the old cache by (path spelling, written-text
     /// hash). One input per key; the value is immutable and replaced only when the hash/path key changes.
     macro_environments: HashMap<(PathBuf, u64), MacroEnvironmentInput>,
@@ -1470,6 +1484,7 @@ impl Default for CppDatabaseHost {
             sources: Arc::new(HashMap::new()),
             renderings: Arc::new(HashMap::new()),
             rendering_hashes: HashMap::new(),
+            rendering_live: HashSet::new(),
             macro_environments: HashMap::new(),
             file_summaries: Arc::new(HashMap::new()),
             cooked_readings: Arc::new(HashMap::new()),
@@ -1509,6 +1524,7 @@ impl CppDatabaseHost {
             db: self.db.clone(),
             sources: Arc::clone(&self.sources),
             renderings: Arc::clone(&self.renderings),
+            rendering_live: self.rendering_live.clone(),
             summaries: Arc::clone(&self.file_summaries),
             cooked: Arc::clone(&self.cooked_readings),
             unit_closures: Arc::clone(&self.unit_closures),
@@ -1621,13 +1637,18 @@ impl CppDatabaseHost {
         let paths: Arc<Vec<String>> =
             Arc::new(entries.into_iter().map(|(_, path, _)| path).collect());
         if let Some(input) = self.workspace_files {
-            if !Arc::ptr_eq(input.files(&self.db), &files) {
+            // **Content, not pointer identity.** `files`/`sequences`/`paths` are built fresh on every call, so
+            // `Arc::ptr_eq` was always false and every summary update reset all three inputs to a new revision —
+            // invalidating every workspace-wide query (`workspace_visibility_walk`, postings, symbol spellings…)
+            // even when the file list had not changed. Salsa's input setter always records the current revision, so
+            // an unchanged table must not reach it at all.
+            if input.files(&self.db).as_ref().as_slice() != files.as_slice() {
                 input.set_files(&mut self.db).to(files);
             }
-            if !Arc::ptr_eq(input.sequences(&self.db), &sequences) {
+            if input.sequences(&self.db).as_ref().as_slice() != sequences.as_slice() {
                 input.set_sequences(&mut self.db).to(sequences);
             }
-            if !Arc::ptr_eq(input.paths(&self.db), &paths) {
+            if input.paths(&self.db).as_ref().as_slice() != paths.as_slice() {
                 input.set_paths(&mut self.db).to(paths);
             }
         } else {
@@ -1636,7 +1657,7 @@ impl CppDatabaseHost {
         }
         let map = Arc::clone(&self.file_summaries);
         if let Some(input) = self.workspace_file_map {
-            if !Arc::ptr_eq(input.files(&self.db), &map) {
+            if input.files(&self.db).as_ref() != map.as_ref() {
                 input.set_files(&mut self.db).to(map);
             }
         } else {
@@ -1683,7 +1704,7 @@ impl CppDatabaseHost {
         let mut map = input.overrides(&self.db).as_ref().clone();
         map.insert(name, path);
         let map = Arc::new(map);
-        if !Arc::ptr_eq(input.overrides(&self.db), &map) {
+        if input.overrides(&self.db).as_ref() != map.as_ref() {
             input.set_overrides(&mut self.db).to(map);
         }
     }
@@ -1877,7 +1898,7 @@ impl CppDatabaseHost {
         }
         let map = Arc::new(by_path);
         if let Some(input) = self.workspace_cooked_map {
-            if !Arc::ptr_eq(input.by_path(&self.db), &map) {
+            if input.by_path(&self.db).as_ref() != map.as_ref() {
                 input.set_by_path(&mut self.db).to(map);
             }
         } else {
@@ -1891,7 +1912,7 @@ impl CppDatabaseHost {
         files: Arc<Vec<String>>,
     ) -> UnitClosureInput {
         let input = if let Some(input) = self.unit_closures.get(&module).copied() {
-            if !Arc::ptr_eq(input.files(&self.db), &files) {
+            if input.files(&self.db).as_ref() != files.as_ref() {
                 input.set_files(&mut self.db).to(files);
             }
             input
@@ -1902,7 +1923,7 @@ impl CppDatabaseHost {
         };
         let closures = Arc::clone(&self.unit_closures);
         if let Some(table) = self.unit_closures_table {
-            if !Arc::ptr_eq(table.closures(&self.db), &closures) {
+            if table.closures(&self.db).as_ref() != closures.as_ref() {
                 table.set_closures(&mut self.db).to(closures);
             }
         } else {
@@ -2017,6 +2038,7 @@ impl CppDatabaseHost {
     ) -> Option<RenderingInput> {
         let file = *self.sources.get(&id)?;
         if let Some(input) = self.renderings.get(&id).copied() {
+            self.rendering_live.insert(id);
             let same_rendered = Arc::ptr_eq(&input.rendered(&self.db).0, &rendered);
             // **Identity, not deep equality.** `CompilerConfig` owns a compilation database and every flag; the
             // per-file config is an Arc memoized by Session, so pointer equality answers in one word. Comparing
@@ -2036,6 +2058,7 @@ impl CppDatabaseHost {
         } else {
             let input = add_rendering_input(&self.db, file, rendered, config);
             Arc::make_mut(&mut self.renderings).insert(id, input);
+            self.rendering_live.insert(id);
             self.rendering_order.push_back(id);
             self.clear_renderings_over_budget(id);
             Some(input)
@@ -2067,6 +2090,7 @@ impl CppDatabaseHost {
                     .to(SharedRendering(Arc::new(RenderedCooked::default())));
             }
             self.rendering_hashes.remove(&victim);
+            self.rendering_live.remove(&victim);
         }
     }
 
@@ -2229,14 +2253,14 @@ pub struct FileSummaryInput {
     pub summary: SharedFileSummary,
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn file_summary(db: &dyn CppDb, input: FileSummaryInput) -> Arc<FileSummary> {
     Arc::clone(&input.summary(db).0)
 }
 
 /// The macro names this file **defines** (not uses), derived from its Salsa summary input. This is the first
 /// per-file name query: macro-definer lookups no longer need a globally mutable posting table.
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn macro_definition_names(db: &dyn CppDb, input: FileSummaryInput) -> Arc<HashSet<String>> {
     let summary = input.summary(db);
     Arc::new(
@@ -2251,7 +2275,7 @@ pub fn macro_definition_names(db: &dyn CppDb, input: FileSummaryInput) -> Arc<Ha
 
 /// Per-file declaration postings derived from one Salsa reading. Names are bare names; `by_scope` is keyed by the
 /// scope spelling. Values are indices into that reading's `declarations`, so no fact is duplicated in the index.
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub struct FileNamePostings {
     pub by_name: HashMap<String, Vec<u32>>,
     pub by_scope: HashMap<String, Vec<u32>>,
@@ -2279,12 +2303,12 @@ fn name_postings_of(facts: &[DeclFact]) -> Arc<FileNamePostings> {
     Arc::new(postings)
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn summary_name_postings(db: &dyn CppDb, input: FileSummaryInput) -> Arc<FileNamePostings> {
     name_postings_of(&input.summary(db).declarations)
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn cooked_name_postings(db: &dyn CppDb, input: CookedReadingInput) -> Arc<FileNamePostings> {
     name_postings_of(&input.cooked(db).declarations)
 }
@@ -2308,13 +2332,7 @@ pub struct ScopeKey {
     pub text: String,
 }
 
-#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, debug)]
-pub struct NameSetKey {
-    #[returns(ref)]
-    pub names: Arc<Vec<String>>,
-}
-
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn summary_postings_named(
     db: &dyn CppDb,
     input: FileSummaryInput,
@@ -2329,7 +2347,7 @@ pub fn summary_postings_named(
     )
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn cooked_postings_named(
     db: &dyn CppDb,
     input: CookedReadingInput,
@@ -2388,7 +2406,7 @@ pub struct UnitClosureInput {
     pub files: Arc<Vec<String>>,
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn unit_closure(db: &dyn CppDb, input: UnitClosureInput) -> Arc<Vec<String>> {
     Arc::clone(input.files(db))
 }
@@ -2405,7 +2423,7 @@ pub struct RootMacrosInput {
     pub macros: Arc<HashMap<String, include::graph::Marked>>,
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn root_macros(
     db: &dyn CppDb,
     input: RootMacrosInput,
@@ -2419,7 +2437,7 @@ pub struct DefaultMacrosInput {
     pub macros: Arc<include::graph::Marked>,
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn default_macros(db: &dyn CppDb, input: DefaultMacrosInput) -> Arc<include::graph::Marked> {
     Arc::clone(input.macros(db))
 }
@@ -2435,7 +2453,7 @@ pub struct WorkspaceFilesInput {
 }
 
 /// Pure workspace-wide macro-definer lookup over the published file table and per-file macro-name queries.
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_files_defining_macro(
     db: &dyn CppDb,
     workspace: WorkspaceFilesInput,
@@ -2448,27 +2466,6 @@ pub fn workspace_files_defining_macro(
             .iter()
             .filter(|input| macro_definition_names(db, **input).contains(wanted.as_str()))
             .map(|input| file_summary(db, *input).path.clone())
-            .collect(),
-    )
-}
-
-/// Pure ordered set query for "which files define at least one of these macro names".
-#[salsa::tracked(returns(clone), no_eq)]
-pub fn workspace_files_defining_any_macro(
-    db: &dyn CppDb,
-    workspace: WorkspaceFilesInput,
-    names: NameSetKey,
-) -> Arc<Vec<FileSummaryInput>> {
-    let wanted = names.names(db);
-    Arc::new(
-        workspace
-            .files(db)
-            .iter()
-            .filter(|input| {
-                let defined = macro_definition_names(db, **input);
-                wanted.iter().any(|name| defined.contains(name))
-            })
-            .copied()
             .collect(),
     )
 }
@@ -2549,14 +2546,14 @@ pub struct WorkspaceIdentityInput {
     pub identity: SharedWorkspaceIdentity,
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_identity(db: &dyn CppDb, input: WorkspaceIdentityInput) -> Arc<WorkspaceIdentity> {
     Arc::clone(&input.identity(db).0)
 }
 
 /// Pure transitive include closure over the published workspace summary-input table. This is the condition-free
 /// reachability subset of visibility; module edges and guards stay in the remaining controller-side walk.
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn include_closure(
     db: &dyn CppDb,
     workspace: WorkspaceFileMapInput,
@@ -2586,7 +2583,7 @@ pub fn include_closure(
 }
 
 /// Pure reverse-include map over the workspace summary inputs: normalized target path -> sorted direct includers.
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_included_by(
     db: &dyn CppDb,
     workspace: WorkspaceFileMapInput,
@@ -2610,7 +2607,7 @@ const REVERSE_INCLUDE_DEPTH: usize = 128;
 
 /// Pure transitive reverse-include query: every file that directly or indirectly includes `root`, in the same
 /// breadth-first order the controller used. The root itself is not in the answer.
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_dependents_of(
     db: &dyn CppDb,
     workspace: WorkspaceFileMapInput,
@@ -2678,7 +2675,7 @@ struct CookedReadingsEntry {
 
 /// Pure workspace-wide fact lookup over the ordered summary inputs and current cooked-reading inputs. The returned
 /// facts are owned and ordered as summary + cooked reading ids per file, then file insertion order.
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_every_fact_named(
     db: &dyn CppDb,
     workspace: WorkspaceFilesInput,
@@ -2707,7 +2704,7 @@ pub fn workspace_every_fact_named(
     Arc::new(found)
 }
 
-#[salsa::tracked(returns(copy), no_eq)]
+#[salsa::tracked(returns(copy))]
 pub fn workspace_name_postings(
     db: &dyn CppDb,
     workspace: WorkspaceFilesInput,
@@ -2726,7 +2723,7 @@ pub fn workspace_name_postings(
     total
 }
 
-#[salsa::tracked(returns(copy), no_eq)]
+#[salsa::tracked(returns(copy))]
 pub fn workspace_scope_postings(
     db: &dyn CppDb,
     workspace: WorkspaceFilesInput,
@@ -2752,7 +2749,7 @@ pub fn workspace_scope_postings(
     total
 }
 
-#[salsa::tracked(returns(copy), no_eq)]
+#[salsa::tracked(returns(copy))]
 pub fn workspace_distinct_names(
     db: &dyn CppDb,
     workspace: WorkspaceFilesInput,
@@ -2770,7 +2767,7 @@ pub fn workspace_distinct_names(
     names.len()
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_postings_for_name(
     db: &dyn CppDb,
     workspace: WorkspaceFilesInput,
@@ -2803,7 +2800,7 @@ pub fn workspace_postings_for_name(
     Arc::new(postings)
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_postings_for_scope(
     db: &dyn CppDb,
     workspace: WorkspaceFilesInput,
@@ -2848,7 +2845,7 @@ pub fn workspace_postings_for_scope(
 }
 
 /// Pure workspace-wide lowercase spelling buckets, built from the same summary+cooked posting inputs.
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_symbol_spellings(
     db: &dyn CppDb,
     workspace: WorkspaceFilesInput,
@@ -2883,7 +2880,7 @@ pub fn workspace_symbol_spellings(
 
 /// Pure per-summary digest of everything a visibility/macro walk reads from that summary (include targets and
 /// guards, conditional branches, macro facts, module metadata). Replaces the mutable `ProjectIndex.walk_inputs` map.
-#[salsa::tracked(returns(copy), no_eq)]
+#[salsa::tracked(returns(copy))]
 pub fn summary_walk_inputs(db: &dyn CppDb, input: FileSummaryInput) -> u64 {
     index::project::macro_walk::the_walk_inputs_of(&file_summary(db, input))
 }
@@ -2894,7 +2891,7 @@ pub struct DeclarationShapeInput {
     pub shape: u64,
 }
 
-#[salsa::tracked(returns(copy), no_eq)]
+#[salsa::tracked(returns(copy))]
 pub fn declaration_shape_of(db: &dyn CppDb, input: DeclarationShapeInput) -> u64 {
     input.shape(db)
 }
@@ -2905,7 +2902,7 @@ pub struct CookedShapeInput {
     pub shape: u64,
 }
 
-#[salsa::tracked(returns(copy), no_eq)]
+#[salsa::tracked(returns(copy))]
 pub fn cooked_shape_of(db: &dyn CppDb, input: CookedShapeInput) -> u64 {
     input.shape(db)
 }
@@ -2919,7 +2916,7 @@ pub struct ModuleInterfaceOverridesInput {
 /// Pure module-name -> interface-unit map: manual session records combined with interface summaries from the
 /// published workspace table. Summary interfaces win over an older manual name record (matching insert_at's old
 /// overwrite order), and inserting a summary drops manual records that pointed at that path.
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_module_interfaces(
     db: &dyn CppDb,
     workspace: WorkspaceFileMapInput,
@@ -2941,7 +2938,7 @@ pub fn workspace_module_interfaces(
     Arc::new(interfaces)
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_private_fragment_only_files(
     db: &dyn CppDb,
     workspace: WorkspaceFileMapInput,
@@ -2985,7 +2982,7 @@ pub fn workspace_private_fragment_only_files(
 
 /// Pure "certainly in the translation unit" set: the root and every file reached from it through unconditional
 /// includes (guarded includes excluded). Mirrors `ProjectIndex::certainly_in_the_translation_unit`.
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_certain_in_translation_unit(
     db: &dyn CppDb,
     workspace: WorkspaceFileMapInput,
@@ -3018,7 +3015,7 @@ pub fn workspace_certain_in_translation_unit(
 /// First pure macro-evaluator query: every macro name in force in `root`, computed by running the same
 /// source-parameterized `macro_candidates_with` state machine over Salsa summary/module inputs instead of a
 /// controller-built summary closure. No host input write or fingerprint validation happens in this query.
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_macro_names_in_force(
     db: &dyn CppDb,
     workspace: WorkspaceFileMapInput,
@@ -3064,7 +3061,7 @@ pub fn workspace_macro_names_in_force(
 
 /// Pure macro state at one offset: same source-parameterized evaluator state machine with `Collecting::Nothing`
 /// and `upto = Some(offset)`, returning the final `Marked` table. Replaces the host `macro_states` cache write path.
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_macro_state_at(
     db: &dyn CppDb,
     workspace: WorkspaceFileMapInput,
@@ -3169,7 +3166,7 @@ pub fn workspace_macro_environment(
     })
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisibilityWalkResult {
     pub(crate) seen: Arc<index::project::macro_walk::Seen>,
     pub(crate) files: Arc<Vec<(u32, IncludeVisibility)>>,
@@ -3179,7 +3176,7 @@ pub struct VisibilityWalkResult {
 /// module frontier (unit closures + private-fragment filtering) and finally sequence-sorted files. Replaces the
 /// controller-side `visibility_walks` input cache, its single-flight claim/stamp and fingerprint validation for
 /// this answer.
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_visibility_walk(
     db: &dyn CppDb,
     workspace_files: WorkspaceFilesInput,
@@ -3315,7 +3312,7 @@ pub fn add_rendering_input(
 ///
 /// `no_eq` is deliberate: `LineIndex` is an index, not a comparable document; there is no cheaper equality than
 /// the text revision Salsa already tracks.
-#[salsa::tracked(returns(ref), no_eq)]
+#[salsa::tracked(returns(ref))]
 pub fn line_index(db: &dyn CppDb, file: SourceFileInput) -> Arc<LineIndex> {
     Arc::new(LineIndex::parse(file.text(db).as_ref()))
 }
@@ -3339,7 +3336,7 @@ pub fn tokens_of(db: &dyn CppDb, file: SourceFileInput) -> TokensOf {
 
 /// **The preprocessor directives in the written token stream.** The scanner is the same one every caller already
 /// uses; moving it behind Salsa means one scan per text revision instead of one per hover/request.
-#[salsa::tracked(returns(ref), no_eq)]
+#[salsa::tracked(returns(ref))]
 pub fn directives(db: &dyn CppDb, file: SourceFileInput) -> Arc<[SpannedDirective]> {
     let written = tokens_of(db, file);
     Arc::from(scan_directives(
@@ -3379,7 +3376,7 @@ pub fn parsed_rendering(db: &dyn CppDb, input: RenderingInput) -> ParsedView {
 /// **The summary of a rendering's text.** This is the first summary-layer value under Salsa: it is a pure
 /// function of the RenderingInput (the rendered text + path), replacing the old
 /// `(path, content-hash) -> Arc<FileSummary>` mutex LRU used for facts split by a directive.
-#[salsa::tracked(returns(ref), no_eq)]
+#[salsa::tracked(returns(ref))]
 pub fn rendering_summary(db: &dyn CppDb, input: RenderingInput) -> FileSummary {
     let source = input.file(db);
     summarize(
@@ -3614,6 +3611,36 @@ mod tests {
         assert!(!summary.declarations.iter().any(|fact| fact.name == "first"));
     }
 
+    /// **Publishing the same workspace table again does not replace the Salsa input value.** These tables are built
+    /// fresh on every summary publication; comparing their `Arc` pointers used to be always-false and reset a global
+    /// input revision on every edit, invalidating every workspace-wide query. Equal content must not reach the setter.
+    #[test]
+    fn republishing_an_unchanged_workspace_table_keeps_the_input_value() {
+        let mut host = CppDatabaseHost::new();
+        host.publish_workspace_files(&[]);
+        let input = host
+            .workspace_files
+            .expect("the first publication creates the input");
+        let (files, sequences, paths) = {
+            let snapshot = host.snapshot();
+            let db = snapshot.db();
+            (
+                Arc::clone(input.files(db)),
+                Arc::clone(input.sequences(db)),
+                Arc::clone(input.paths(db)),
+            )
+        };
+        host.publish_workspace_files(&[]);
+        let snapshot = host.snapshot();
+        let db = snapshot.db();
+        assert!(
+            Arc::ptr_eq(&files, input.files(db))
+                && Arc::ptr_eq(&sequences, input.sequences(db))
+                && Arc::ptr_eq(&paths, input.paths(db)),
+            "an equal table must not be published as a new revision"
+        );
+    }
+
     #[test]
     fn salsa_rendering_inputs_are_bounded() {
         let mut host = CppDatabaseHost::new();
@@ -3632,8 +3659,18 @@ mod tests {
                 .expect("the source exists");
         }
         let snapshot = host.snapshot();
+        assert!(
+            snapshot.rendering(FileId::new(0)).is_none(),
+            "an evicted rendering is not a view: the snapshot must answer missing, not an empty file"
+        );
+        assert!(
+            snapshot.view_of(FileId::new(0)).is_none(),
+            "and the view entry point must agree"
+        );
         let oldest = snapshot
-            .rendering(FileId::new(0))
+            .renderings
+            .get(&FileId::new(0))
+            .copied()
             .expect("the input handle remains");
         assert!(
             parsed_rendering(snapshot.db(), oldest).source.is_empty(),

@@ -2166,12 +2166,20 @@ impl ProjectIndex {
         let Some(workspace) = snapshot.workspace_files_input() else {
             return Vec::new();
         };
-        let names = Arc::new(names.into_iter().map(str::to_string).collect());
-        let wanted = db::NameSetKey::new(snapshot.db(), names);
-        let inputs = db::workspace_files_defining_any_macro(snapshot.db(), workspace, wanted);
-        inputs
+        // **No interned key for the whole vocabulary.** This query used to take a `NameSetKey { names: Arc<Vec<String>> }`
+        // interned for the call — with `revisions = usize::MAX` that retained every drained vocabulary for the life of
+        // the session. The per-file tracked `macro_definition_names` queries are the memoized values; this aggregate
+        // is a cheap scan over them and needs no key of its own.
+        let wanted: Vec<String> = names.into_iter().map(str::to_string).collect();
+        let db = snapshot.db();
+        let files = workspace.files(db);
+        files
             .iter()
-            .map(|input| db::file_summary(snapshot.db(), *input))
+            .filter(|input| {
+                let defined = db::macro_definition_names(db, **input);
+                wanted.iter().any(|name| defined.contains(name.as_str()))
+            })
+            .map(|input| db::file_summary(db, *input))
             .collect()
     }
 
@@ -4526,7 +4534,7 @@ impl Drop for WalkClaim<'_> {
 
 /// Two outputs from one walk because the second is a property of *how* a file was reached, and a walk that has
 /// already crossed the edge is the only thing that knows. See [`ProjectIndex::visible_files_with_modules`].
-#[derive(Default, Debug)]
+#[derive(Default, Debug, PartialEq, Eq)]
 pub(crate) struct Seen {
     pub(crate) visibility: HashMap<String, IncludeVisibility>,
     pub(crate) through_an_import: HashSet<String>,

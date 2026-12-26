@@ -80,14 +80,20 @@ async fn publish(context: &ServerContextSnapshot, uri: Uri, version: i32) -> boo
             Some((exact_spans, file.text.to_string()))
         })
     };
-    let snapshot = context.analysis().database_snapshot();
-    let (exact_spans, text) = match read(&snapshot) {
-        Some(fast) => fast,
-        None => {
-            // A header-context switch drops the rendering and only wakes the pump after this publish returns.
-            // Ask the pump for another pass instead of waiting here (which would deadlock that caller).
-            context.analysis().wake();
-            return false;
+    let (exact_spans, text) = {
+        // **Scope the Salsa snapshot to the synchronous read.** It used to live until the end of this function,
+        // across `workspace_manager().lock().await` and `when_caught_up().await`: a cloned Salsa database blocks
+        // every input write until dropped, so a concurrent edit would wait for this publication while the
+        // publication awaits state only an edit can advance. Drop it before the first await.
+        let snapshot = context.analysis().database_snapshot();
+        match read(&snapshot) {
+            Some(fast) => fast,
+            None => {
+                // A header-context switch drops the rendering and only wakes the pump after this publish returns.
+                // Ask the pump for another pass instead of waiting here (which would deadlock that caller).
+                context.analysis().wake();
+                return false;
+            }
         }
     };
     // **A guess is not painted, but it does not hide its neighbours.** The spans of branches decided by an
