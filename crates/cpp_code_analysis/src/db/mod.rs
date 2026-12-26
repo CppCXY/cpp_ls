@@ -1785,13 +1785,15 @@ impl CppDatabaseHost {
         if let Some(known) = current.by_id.get(&id) {
             return known == path;
         }
+        // The three checks above are the rule `register_file_id` applies, so it is known to accept here. The
+        // `next != *current` comparison that used to guard the publish walked both maps again after the write
+        // already knew it had changed; publish unconditionally instead.
         let mut next = (*current).clone();
         let accepted = next.register_file_id(path, id);
-        if next != *current {
-            input
-                .set_identity(&mut self.db)
-                .to(SharedWorkspaceIdentity(Arc::new(next)));
-        }
+        debug_assert!(accepted);
+        input
+            .set_identity(&mut self.db)
+            .to(SharedWorkspaceIdentity(Arc::new(next)));
         accepted
     }
 
@@ -1837,11 +1839,10 @@ impl CppDatabaseHost {
         }
         let mut next = (*current).clone();
         let sequence = next.assign_sequence(path);
-        if next != *current {
-            input
-                .set_identity(&mut self.db)
-                .to(SharedWorkspaceIdentity(Arc::new(next)));
-        }
+        debug_assert!(next != *current);
+        input
+            .set_identity(&mut self.db)
+            .to(SharedWorkspaceIdentity(Arc::new(next)));
         sequence
     }
 
