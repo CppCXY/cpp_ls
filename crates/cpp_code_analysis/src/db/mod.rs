@@ -3344,7 +3344,7 @@ pub fn line_index(db: &dyn CppDb, file: SourceFileInput) -> Arc<LineIndex> {
 ///
 /// The result is an owned `TokensOf` whose big fields are `Arc`s; returning it by reference keeps request code from
 /// copying the text, the line index, or the token array.
-#[salsa::tracked(returns(ref), no_eq)]
+#[salsa::tracked(returns(ref))]
 pub fn tokens_of(db: &dyn CppDb, file: SourceFileInput) -> TokensOf {
     let text = file.text(db);
     let (tokens, _) = lex(text.as_ref(), &LexerConfig::default());
@@ -3369,7 +3369,7 @@ pub fn directives(db: &dyn CppDb, file: SourceFileInput) -> Arc<[SpannedDirectiv
 }
 
 /// **The written file bundle** used by the preprocessor and appearance queries: tokens + directives.
-#[salsa::tracked(returns(ref), no_eq)]
+#[salsa::tracked(returns(ref))]
 pub fn written_file(db: &dyn CppDb, file: SourceFileInput) -> WrittenFile {
     WrittenFile {
         tokens: tokens_of(db, file).clone(),

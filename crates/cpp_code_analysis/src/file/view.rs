@@ -82,7 +82,7 @@ use crate::symbol::ScopeTree;
 ///
 /// The lexer is the parser's own ([`cpp_parser::lex`]), so a token here begins and ends exactly where the parser's
 /// does; there is one token stream in this crate and this is not a second one.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokensOf {
     /// The file this is about.
     pub path: PathBuf,
@@ -152,7 +152,7 @@ impl TokensOf {
 /// They are read together because a directive is a rule about lines in the token stream, not a construct in a
 /// syntax tree. A hover or completion inside a directive asks this layer; a semantic question maps into the
 /// cooked view instead.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WrittenFile {
     pub tokens: TokensOf,
     pub directives: Arc<[SpannedDirective]>,
