@@ -140,6 +140,9 @@ pub struct CppSnapshot {
     project_config: Arc<crate::ConfigReport>,
     /// Per-header context choices, keyed by normalized header path.
     header_context_overrides: Arc<HashMap<String, PathBuf>>,
+    /// The `FileProvider` map over this snapshot's sources, built on first use. References and macro-reference
+    /// search both build the whole map before running; per request it is the same map every time.
+    snapshot_files_cache: std::sync::OnceLock<Arc<SnapshotFiles>>,
 }
 
 impl CppSnapshot {
@@ -147,15 +150,17 @@ impl CppSnapshot {
         &self.db
     }
 
-    fn snapshot_files(&self) -> SnapshotFiles {
-        let mut texts = HashMap::new();
-        for input in self.sources.values() {
-            texts.insert(
-                index::project::normalize(input.path(self.db())),
-                Arc::clone(input.text(self.db())),
-            );
-        }
-        SnapshotFiles { texts }
+    fn snapshot_files(&self) -> Arc<SnapshotFiles> {
+        Arc::clone(self.snapshot_files_cache.get_or_init(|| {
+            let mut texts = HashMap::new();
+            for input in self.sources.values() {
+                texts.insert(
+                    index::project::normalize(input.path(self.db())),
+                    Arc::clone(input.text(self.db())),
+                );
+            }
+            Arc::new(SnapshotFiles { texts })
+        }))
     }
 
     pub fn source(&self, id: FileId) -> Option<SourceFileInput> {
@@ -1063,7 +1068,7 @@ impl CppSnapshot {
         let files = self.snapshot_files();
         let symbol = SymbolToFind::of(fact, file);
         Some(index::references::symbol_references_with(
-            &files,
+            files.as_ref(),
             |name| self.every_fact_named(name).unwrap_or_default(),
             |name, from| self.files_declaring_paths(name, from),
             |path| self.importers_of_the_module_of(path).unwrap_or_default(),
@@ -1130,7 +1135,7 @@ impl CppSnapshot {
             .get(token.range.start_offset..token.range.end_offset())?;
         let files = self.snapshot_files();
         Some(index::references::macro_references_with(
-            &files,
+            files.as_ref(),
             |name| self.files_defining_macro(name).unwrap_or_default(),
             |path| self.includers_of(path).unwrap_or_default(),
             |path| self.summary(path),
@@ -1549,6 +1554,7 @@ impl CppDatabaseHost {
             project_paths: Arc::clone(&self.project_paths),
             project_config: Arc::clone(&self.project_config),
             header_context_overrides: Arc::clone(&self.header_context_overrides),
+            snapshot_files_cache: std::sync::OnceLock::new(),
         }
     }
 
