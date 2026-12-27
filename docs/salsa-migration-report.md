@@ -42,6 +42,15 @@
 file_context 完全 Session 路径，definition/signatureHelp 仍 fallback）；W8 外层 RwLock。新增的
 snapshot-native 语义查询层（CppSnapshot::type_at、classified_names 等）是 W7 剩余项的共同前提。
 
+## 剩余工作的量化（当前 HEAD）
+
+`CppSnapshot::type_at` 已能在 snapshot 上回答简单标识符、字面量、`this`、`new`、`sizeof`/`alignof` 和括号递归；
+但 `type_of_expression_memoed` / `type_of_expression_inner` / `declared_type` / `member_across_files_with` 及其
+helper 仍直接接收 `&ProjectIndex`（全 crate 仍有 218 个 `index: &ProjectIndex` 参数）。完整迁移必须先抽出
+`TypeIndex` 风格的只读 trait，并为 `CppSnapshot` 实现全部成员/模板/重载/别名查询；这也是 hover 主体、completion、
+inlay 启用路径、semantic_token、code_action、diagnostics、file_context 的共同前提。W6 的 `ProjectIndex` host-lock
+读方法和 W8 的外层 `RwLock<Option<Session>>` 尚未动。
+
 ## 状态
 
 回答缓存迁移已经完成：`ProjectIndex` 不再持有 macro / visibility / guard / definition / type /
