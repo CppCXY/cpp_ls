@@ -947,6 +947,42 @@ impl CppSnapshot {
                         file: view.path.clone(),
                     }));
                 }
+            } else if !matches!(
+                operator.as_str(),
+                "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||"
+            ) {
+                let left_at =
+                    file::coordinates::ReadingOffset::new(usize::from(left.text_range().start()));
+                // **An assignment yields the left operand's type** (the engine's rule). Snapshot-known left type
+                // is enough: no arithmetic conversion is involved.
+                if matches!(
+                    operator.as_str(),
+                    "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
+                ) && let Some(Known::Yes(found)) = self.type_at(view, left_at)
+                {
+                    return Some(Known::Yes(ExpressionType {
+                        expression: expression.text().to_string().trim().to_string(),
+                        ..found
+                    }));
+                }
+                // **When both operands already have the same snapshot-known type**, the engine accepts that type
+                // as the result of arithmetic — except a pointer difference (not a pointer result) and a class-left
+                // pipe (could be a range adaptor).
+                if let (Some(Known::Yes(one)), Some(Known::Yes(other))) =
+                    (self.type_at(view, left_at), self.type_at(view, right_at))
+                    && let (Some(one_value), Some(other_value)) =
+                        (one.type_value.clone(), other.type_value.clone())
+                    && one_value == other_value
+                    && !(operator == "-" && one_value.pointee().is_some())
+                    && !(operator == "|" && one_value.class_name().is_some())
+                {
+                    return Some(Known::Yes(ExpressionType {
+                        expression: expression.text().to_string().trim().to_string(),
+                        type_of: one_value.to_string(),
+                        type_value: Some(one_value),
+                        file: one.file,
+                    }));
+                }
             }
         }
 
