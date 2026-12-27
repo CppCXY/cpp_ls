@@ -204,8 +204,10 @@ pub async fn on_hover(
         .await;
     match include_answer {
         RequestOutcome::Ready(hover) => return RequestOutcome::Ready(hover),
-        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
-        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
+        // **A cancelled snapshot query falls through to the old path, not to the client.** A background input write
+        // cancels a Salsa snapshot (`ContentModified`); hover was not a cancellable method and the Session path can
+        // still answer for the cursor. Only `Ready` is a snapshot answer here.
+        RequestOutcome::Cancelled(_) | RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
     }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
