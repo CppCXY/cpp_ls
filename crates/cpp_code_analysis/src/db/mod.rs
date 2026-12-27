@@ -841,20 +841,56 @@ impl CppSnapshot {
         fact.returns.computed().map(|spelling| spelling.to_string())
     }
 
-    /// Snapshot equivalent of `Session::type_at` for the straightforward typed-expression path. `None` means the
-    /// answer is unknown or needs the Session rendering fallback, so the caller should fall back.
+    /// Snapshot equivalent of `Session::type_at`, **for the simple identifier case only**: an identifier expression
+    /// whose definitions the snapshot resolves to exactly one variable with a computed declared type. Anything else
+    /// (member access, calls, operators, templates, `auto`, overload sets) is still `Unknown` and the caller keeps
+    /// its existing fallback — this is the first snapshot-native type answer, not the general type engine.
     pub fn type_at(
         &self,
         view: &FileView,
         offset: file::coordinates::ReadingOffset,
     ) -> Option<Known<ExpressionType>> {
-        let _ = (view, offset);
-        // Type inference still needs the member/type facades on ProjectIndex. Answer a conservative
-        // `Unknown` rather than `None`: callers distinguish "the expression has no known type" from "the
-        // snapshot cannot answer", and typeDefinition can continue with its declaration fallback.
-        Some(Known::Unknown(crate::UnknownReason::UnknownType(
-            Box::from("this expression"),
-        )))
+        let Some(expression) = sema::resolve::expression_at(&view.root, offset.get()) else {
+            return Some(Known::No);
+        };
+        if cpp_parser::CppSyntaxKind::from(expression.kind())
+            != cpp_parser::CppSyntaxKind::IdentifierExpr
+        {
+            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
+                Box::from("this expression"),
+            )));
+        }
+        let start =
+            file::coordinates::ReadingOffset::new(usize::from(expression.text_range().start()));
+        let Some(Known::Yes(found)) = self.definitions_at(view, start) else {
+            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
+                Box::from("this expression"),
+            )));
+        };
+        if found.found.len() != 1 {
+            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
+                Box::from("this expression"),
+            )));
+        }
+        let Some((declaring, fact)) = self.definition_parts(&found.found[0]) else {
+            return None;
+        };
+        if fact.kind != crate::DeclKind::Variable {
+            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
+                Box::from("this expression"),
+            )));
+        }
+        let Some(computed) = fact.type_of.computed() else {
+            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
+                Box::from("this expression"),
+            )));
+        };
+        Some(Known::Yes(ExpressionType {
+            expression: expression.text().to_string().trim().to_string(),
+            type_of: computed.to_string(),
+            type_value: Some(computed.as_ref().clone()),
+            file: declaring,
+        }))
     }
 
     pub fn header_at(
