@@ -103,7 +103,7 @@ pub use queries::*;
 /// latency rather than correctness.
 pub const DEFAULT_COOKED_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CookedFile {
     /// The declarations the rendering read as, every range mapped back into the file.
     pub declarations: Vec<DeclFact>,
@@ -201,7 +201,7 @@ impl From<IndexedRendering> for CookedFile {
 /// The id a [`Posting`] carries is **`0` for the file's own summary** (which lives in `ProjectIndex::summaries`, not
 /// here), `1` for the reading it was cooked into on its own, and `2 + its position` for a program's reading — so a
 /// reading keeps its id for as long as the file does and a re-read replaces it in place.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Readings {
     /// The file rendered in its own translation unit — what the per-file cook produces.
     on_its_own: Option<Arc<CookedFile>>,

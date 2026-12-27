@@ -530,7 +530,7 @@ pub struct BodyFacts<'a> {
 ///
 /// Not `Clone` on purpose: it is built once and borrowed for the parse. See [`MacroFacts`] for the other
 /// implementation of the same questions — a view of a walked translation unit, which materialises nothing.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct MacroEnvironment {
     /// One entry per name: its whole history, oldest first, with everything known about each binding.
     ///

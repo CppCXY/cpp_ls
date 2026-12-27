@@ -2245,7 +2245,7 @@ pub struct MacroEnvironmentInput {
     pub environment: SharedMacroEnvironment,
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn macro_environment(db: &dyn CppDb, input: MacroEnvironmentInput) -> Arc<MacroEnvironment> {
     Arc::clone(&input.environment(db).0)
 }
@@ -2424,7 +2424,7 @@ pub struct CookedReadingInput {
     pub cooked: SharedCookedFile,
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn cooked_reading(db: &dyn CppDb, input: CookedReadingInput) -> Arc<CookedFile> {
     Arc::clone(&input.cooked(db).0)
 }
@@ -2688,7 +2688,7 @@ pub struct CookedReadingsInput {
     pub state: SharedCookedReadings,
 }
 
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn cooked_readings_state(
     db: &dyn CppDb,
     input: CookedReadingsInput,
@@ -3136,7 +3136,7 @@ pub fn workspace_macro_state_at(
 
 /// Pure per-name macro environment: runs the same `macro_candidates_with` evaluator with `Collecting::Name`.
 /// Equivalent to the old controller macro-walk cache, with no host input write and no single-flight stamping.
-#[salsa::tracked(returns(clone), no_eq)]
+#[salsa::tracked(returns(clone))]
 pub fn workspace_macro_environment(
     db: &dyn CppDb,
     workspace_files: WorkspaceFilesInput,

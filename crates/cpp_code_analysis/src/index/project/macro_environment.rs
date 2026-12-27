@@ -61,7 +61,7 @@ impl FactRef {
 ///
 /// Built by [`ProjectIndex::macro_environment`]. The point of holding it is that the expensive half — walking the
 /// include graph for the facts — does not depend on the offset, while the cheap half does.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MacroEnvironment {
     /// The name asked about, kept so that a reason can say *which* name could not be resolved — the walk is over
     /// one name and a caller reading the answer should not have to remember it.
@@ -227,7 +227,7 @@ pub(crate) fn last<'a>(
 }
 
 /// One fact about a macro name, and where it sits in the translation unit's stream.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacroCandidate {
     /// The chain of offsets that pastes this fact in: the top-level `#include`, each nested one, and the fact's
     /// own offset. Compared lexicographically, which is what makes it a position.
