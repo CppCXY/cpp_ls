@@ -395,7 +395,7 @@ impl ProjectIndex {
     }
 
     fn root_macros_arc(&self) -> Option<Arc<HashMap<String, Marked>>> {
-        let host = self.database.lock().ok()?;
+        let mut host = self.database.lock().ok()?;
         let snapshot = host.snapshot();
         let input = snapshot.root_macros_input()?;
         Some(db::root_macros(snapshot.db(), input))
@@ -551,7 +551,7 @@ impl ProjectIndex {
     }
 
     fn workspace_identity_arc(&self) -> Option<Arc<db::WorkspaceIdentity>> {
-        let host = self.database.lock().ok()?;
+        let mut host = self.database.lock().ok()?;
         let snapshot = host.snapshot();
         let input = snapshot.workspace_identity_input()?;
         Some(db::workspace_identity(snapshot.db(), input))
@@ -1221,7 +1221,7 @@ impl ProjectIndex {
         // whole closure again. The declaration-shape hash tells the two edits apart: a body edit has the same facts
         // at new offsets, and only the answers that actually cite this file are dropped.
         let shape = declaration_shape(&summary);
-        let previous_shape = self.database.lock().ok().and_then(|host| {
+        let previous_shape = self.database.lock().ok().and_then(|mut host| {
             let snapshot = host.snapshot();
             snapshot
                 .declaration_shape_input(&rewritten)
@@ -1310,17 +1310,14 @@ impl ProjectIndex {
         }
 
         let shared = Arc::new(summary);
-        let ordered: Vec<(u32, String)> = self
-            .workspace_identity_arc()
-            .map(|identity| {
-                identity
-                    .order
-                    .iter()
-                    .map(|(sequence, path)| (*sequence, path.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if let Some(file) = self.file_id_of(Path::new(&path))
+        // **The writer's working tables, not an identity snapshot.** Reading the published identity here forced a
+        // snapshot flush after every registration (an O(N) copy per file); `insert_at` holds the Session write lock
+        // and only needs the writer's own insertion order / FileId for this path.
+        let (ordered, registered) = match self.database.lock() {
+            Ok(host) => (host.workspace_order(), host.workspace_file_id(&path)),
+            Err(_) => (Vec::new(), None),
+        };
+        if let Some(file) = registered.or_else(|| self.file_id_of(Path::new(&path)))
             && let Ok(mut database) = self.database.lock()
         {
             database.put_file_summary(path.clone(), file, Arc::clone(&shared));
@@ -1344,16 +1341,10 @@ impl ProjectIndex {
         let Some(_summary) = self.summary_at_key(&path) else {
             return false;
         };
-        let ordered: Vec<(u32, String)> = self
-            .workspace_identity_arc()
-            .map(|identity| {
-                identity
-                    .order
-                    .iter()
-                    .map(|(sequence, path)| (*sequence, path.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let ordered: Vec<(u32, String)> = match self.database.lock() {
+            Ok(host) => host.workspace_order(),
+            Err(_) => Vec::new(),
+        };
         if let Ok(mut database) = self.database.lock() {
             database.forget_file_summary(&path);
             database.publish_workspace_files(&ordered);
@@ -1409,7 +1400,7 @@ impl ProjectIndex {
     }
 
     fn summary_at_key(&self, key: &str) -> Option<Arc<FileSummary>> {
-        let host = self.database.lock().ok()?;
+        let mut host = self.database.lock().ok()?;
         let snapshot = host.snapshot();
         let input = snapshot.file_summary_input(key)?;
         Some(db::file_summary(snapshot.db(), input))
@@ -1471,7 +1462,7 @@ impl ProjectIndex {
     }
 
     fn unit_closure_arc(&self, module: &str) -> Option<Arc<Vec<String>>> {
-        let host = self.database.lock().ok()?;
+        let mut host = self.database.lock().ok()?;
         let snapshot = host.snapshot();
         let input = snapshot.unit_closure_input(module)?;
         Some(db::unit_closure(snapshot.db(), input))
@@ -1505,7 +1496,7 @@ impl ProjectIndex {
 
     /// The files that include `path`, directly.
     pub fn includers_of(&self, path: &Path) -> Vec<PathBuf> {
-        let Ok(host) = self.database.lock() else {
+        let Ok(mut host) = self.database.lock() else {
             return Vec::new();
         };
         let snapshot = host.snapshot();
@@ -1574,7 +1565,7 @@ impl ProjectIndex {
     }
 
     fn cooked_state_of(&self, key: &str) -> Option<Arc<Readings>> {
-        let host = self.database.lock().ok()?;
+        let mut host = self.database.lock().ok()?;
         let snapshot = host.snapshot();
         let input = snapshot.cooked_readings_state_input(key)?;
         Some(db::cooked_readings_state(snapshot.db(), input))
@@ -1593,7 +1584,7 @@ impl ProjectIndex {
     }
 
     fn cooked_states(&self) -> Vec<Arc<Readings>> {
-        let Ok(host) = self.database.lock() else {
+        let Ok(mut host) = self.database.lock() else {
             return Vec::new();
         };
         host.snapshot().cooked_readings_states()
@@ -1679,7 +1670,7 @@ impl ProjectIndex {
             // same declarations keep the answers about other files, and only this file's own answers go.
             let shape = cooked_declaration_shape(&reading.declarations);
             let key = (path.clone(), id);
-            let previous_shape = self.database.lock().ok().and_then(|host| {
+            let previous_shape = self.database.lock().ok().and_then(|mut host| {
                 let snapshot = host.snapshot();
                 snapshot
                     .cooked_shape_input(&key.0, key.1)
@@ -1892,7 +1883,7 @@ impl ProjectIndex {
         // `included_by` is where "which files does this header affect" is answered, so it grows with the edges rather
         // than with the files.
         let (edges, edge_bytes) = (|| {
-            let host = self.database.lock().ok()?;
+            let mut host = self.database.lock().ok()?;
             let snapshot = host.snapshot();
             let workspace = snapshot.workspace_file_map_input()?;
             let included_by = db::workspace_included_by(snapshot.db(), workspace);
@@ -2147,7 +2138,7 @@ impl ProjectIndex {
     /// The files that **define** the macro `name`, in insertion order. The per-file set is a Salsa query over the
     /// summary input; there is no global mutable macro-definer posting table.
     pub fn files_defining_macro(&self, name: &str) -> Vec<PathBuf> {
-        let Ok(host) = self.database.lock() else {
+        let Ok(mut host) = self.database.lock() else {
             return Vec::new();
         };
         let snapshot = host.snapshot();
@@ -2168,7 +2159,7 @@ impl ProjectIndex {
         &self,
         names: impl IntoIterator<Item = &'a str>,
     ) -> Vec<Arc<FileSummary>> {
-        let Ok(host) = self.database.lock() else {
+        let Ok(mut host) = self.database.lock() else {
             return Vec::new();
         };
         let snapshot = host.snapshot();
@@ -2194,7 +2185,7 @@ impl ProjectIndex {
 
     /// How many distinct declared names the index holds.
     pub fn distinct_names(&self) -> usize {
-        let Ok(host) = self.database.lock() else {
+        let Ok(mut host) = self.database.lock() else {
             return 0;
         };
         let snapshot = host.snapshot();
@@ -2471,7 +2462,7 @@ impl ProjectIndex {
     /// project whose closure is 600 files the whole walk is under a millisecond, against **1.2 s** for the full
     /// visibility walk that evaluates every condition on the way.
     pub fn include_closure(&self, from: &Path) -> HashSet<String> {
-        let Ok(host) = self.database.lock() else {
+        let Ok(mut host) = self.database.lock() else {
             return HashSet::new();
         };
         let snapshot = host.snapshot();
@@ -2502,7 +2493,7 @@ impl ProjectIndex {
     /// A diagnostic, for asking "is the declaration I am looking for in the index at all, and under which scope" —
     /// the question that separates "the walk did not find it" from "it was never filed where the walk looks".
     pub fn name_postings(&self, name: &str) -> usize {
-        let Ok(host) = self.database.lock() else {
+        let Ok(mut host) = self.database.lock() else {
             return 0;
         };
         let snapshot = host.snapshot();
@@ -2519,7 +2510,7 @@ impl ProjectIndex {
 
     /// See [`ProjectIndex::name_postings`].
     pub fn scope_postings(&self, scope: &str) -> usize {
-        let Ok(host) = self.database.lock() else {
+        let Ok(mut host) = self.database.lock() else {
             return 0;
         };
         let snapshot = host.snapshot();
@@ -2535,7 +2526,7 @@ impl ProjectIndex {
     }
 
     fn postings_for_name(&self, name: &str) -> Vec<Posting> {
-        let Ok(host) = self.database.lock() else {
+        let Ok(mut host) = self.database.lock() else {
             return Vec::new();
         };
         let snapshot = host.snapshot();
@@ -2553,7 +2544,7 @@ impl ProjectIndex {
     }
 
     fn postings_for_scope(&self, scope: &str) -> Vec<Posting> {
-        let Ok(host) = self.database.lock() else {
+        let Ok(mut host) = self.database.lock() else {
             return Vec::new();
         };
         let snapshot = host.snapshot();
@@ -2571,7 +2562,7 @@ impl ProjectIndex {
     }
 
     fn symbol_spellings(&self) -> BTreeMap<Box<str>, Vec<Box<str>>> {
-        let Ok(host) = self.database.lock() else {
+        let Ok(mut host) = self.database.lock() else {
             return BTreeMap::new();
         };
         let snapshot = host.snapshot();
@@ -2608,7 +2599,7 @@ impl ProjectIndex {
 
     /// See [`ProjectIndex::name_postings`].
     pub fn every_fact_named(&self, name: &str) -> Vec<(PathBuf, DeclFact)> {
-        let Ok(host) = self.database.lock() else {
+        let Ok(mut host) = self.database.lock() else {
             return Vec::new();
         };
         let snapshot = host.snapshot();
@@ -2721,7 +2712,7 @@ impl ProjectIndex {
                 fingerprint = fingerprint.wrapping_mul(FNV_PRIME);
             }
         };
-        let snapshot = self.database.lock().ok().map(|host| host.snapshot());
+        let snapshot = self.database.lock().ok().map(|mut host| host.snapshot());
         for path in contributors {
             eat(cache::fnv1a64(path.as_bytes()));
             let digest = snapshot
@@ -2758,7 +2749,7 @@ impl ProjectIndex {
     /// The **file itself is not in the answer**: a caller dropping that file's own reading has its own reason to, and
     /// one list that means two things is how a caller ends up dropping something twice or not at all.
     pub fn dependents_of(&self, path: &Path) -> Vec<PathBuf> {
-        let Ok(host) = self.database.lock() else {
+        let Ok(mut host) = self.database.lock() else {
             return Vec::new();
         };
         let snapshot = host.snapshot();

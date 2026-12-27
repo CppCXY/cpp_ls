@@ -1441,6 +1441,11 @@ pub struct CppDatabaseHost {
     workspace_files: Option<WorkspaceFilesInput>,
     workspace_file_map: Option<WorkspaceFileMapInput>,
     workspace_identity: Option<WorkspaceIdentityInput>,
+    /// The writer-side identity tables. Mutations touch these owned maps O(1) and mark the published Salsa input
+    /// dirty; the next snapshot (or explicit read) publishes one Arc copy. Deep-copying the Arc tables on every
+    /// registration was O(N²) for N files.
+    workspace_identity_work: WorkspaceIdentityWork,
+    workspace_identity_dirty: bool,
     formatter: Option<FormatterInput>,
     code_lens_config: Option<CodeLensConfigInput>,
     workspace_cooked_map: Option<WorkspaceCookedMapInput>,
@@ -1504,6 +1509,8 @@ impl Default for CppDatabaseHost {
             workspace_files: None,
             workspace_file_map: None,
             workspace_identity: None,
+            workspace_identity_work: WorkspaceIdentityWork::default(),
+            workspace_identity_dirty: false,
             formatter: None,
             code_lens_config: None,
             workspace_cooked_map: None,
@@ -1528,7 +1535,8 @@ impl CppDatabaseHost {
 
     /// The read-only view a request uses. The returned database clone prevents a concurrent input write until it
     /// is dropped — keep it request-scoped.
-    pub fn snapshot(&self) -> CppSnapshot {
+    pub fn snapshot(&mut self) -> CppSnapshot {
+        self.flush_workspace_identity();
         CppSnapshot {
             db: self.db.clone(),
             sources: Arc::clone(&self.sources),
@@ -1731,17 +1739,22 @@ impl CppDatabaseHost {
         }
     }
 
-    fn workspace_identity_input_mut(&mut self) -> WorkspaceIdentityInput {
-        if let Some(input) = self.workspace_identity {
-            input
-        } else {
-            let input = WorkspaceIdentityInput::new(
-                &self.db,
-                SharedWorkspaceIdentity(Arc::new(WorkspaceIdentity::default())),
-            );
-            self.workspace_identity = Some(input);
-            input
+    /// Publish the writer-side identity tables when they changed. One Arc copy per snapshot that sees a change
+    /// (not one per registered file).
+    fn flush_workspace_identity(&mut self) {
+        if !self.workspace_identity_dirty {
+            return;
         }
+        let shared = SharedWorkspaceIdentity(Arc::new(self.workspace_identity_work.to_identity()));
+        match self.workspace_identity {
+            Some(input) => {
+                input.set_identity(&mut self.db).to(shared);
+            }
+            None => {
+                self.workspace_identity = Some(WorkspaceIdentityInput::new(&self.db, shared));
+            }
+        }
+        self.workspace_identity_dirty = false;
     }
 
     pub fn publish_formatter(&mut self, formatter: &str) {
@@ -1775,32 +1788,43 @@ impl CppDatabaseHost {
         }
     }
 
+    /// The writer's insertion-ordered `(sequence, path)` list for `publish_workspace_files`, without publishing
+    /// the identity input (used by the summary insertion path so one file's registration does not flush an O(N)
+    /// identity snapshot).
+    pub fn workspace_order(&self) -> Vec<(u32, String)> {
+        self.workspace_identity_work
+            .order
+            .iter()
+            .map(|(sequence, path)| (*sequence, path.clone()))
+            .collect()
+    }
+
+    /// The FileId the writer has registered for a normalized path, from the working table (no snapshot).
+    pub fn workspace_file_id(&self, path: &str) -> Option<FileId> {
+        self.workspace_identity_work.by_path.get(path).copied()
+    }
+
     pub fn register_workspace_file_id(&mut self, path: &str, id: FileId) -> bool {
-        let input = self.workspace_identity_input_mut();
-        let current = Arc::clone(&input.identity(&self.db).0);
         // **The answer without copying the maps.** Registration runs for every file a session loads (and again when
-        // an edit re-registers its id); each `Arc::make_mut` below deep-clones both maps because the input still
-        // holds the old Arc. A repeated pair is the common case and has nothing to publish, so answer it from the
-        // shared map before cloning. The rule is the one `WorkspaceIdentity::register_file_id` applies.
+        // an edit re-registers its id); the working tables are plain maps now, so an accepted pair is O(1) and the
+        // published Salsa input is only rebuilt at the next snapshot (`flush_workspace_identity`).
         if index::project::fallback_sequence(id).is_some() {
             return false;
         }
-        if let Some(&known) = current.by_path.get(path) {
+        if let Some(&known) = self.workspace_identity_work.by_path.get(path) {
             return known == id;
         }
-        if let Some(known) = current.by_id.get(&id) {
+        if let Some(known) = self.workspace_identity_work.by_id.get(&id) {
             return known == path;
         }
-        // The three checks above are the rule `register_file_id` applies, so it is known to accept here. The
-        // `next != *current` comparison that used to guard the publish walked both maps again after the write
-        // already knew it had changed; publish unconditionally instead.
-        let mut next = (*current).clone();
-        let accepted = next.register_file_id(path, id);
-        debug_assert!(accepted);
-        input
-            .set_identity(&mut self.db)
-            .to(SharedWorkspaceIdentity(Arc::new(next)));
-        accepted
+        self.workspace_identity_work
+            .by_path
+            .insert(path.to_string(), id);
+        self.workspace_identity_work
+            .by_id
+            .insert(id, path.to_string());
+        self.workspace_identity_dirty = true;
+        true
     }
 
     /// Mirror the Session's original project path spellings into snapshot readers.
@@ -1823,32 +1847,28 @@ impl CppDatabaseHost {
     /// reject every new registration as a conflict, leaving snapshot readers with fallback ids that name no
     /// published source. Sequences and order survive because they identify paths, not a particular VFS generation.
     pub fn reset_workspace_file_ids(&mut self) {
-        let input = self.workspace_identity_input_mut();
-        let current = Arc::clone(&input.identity(&self.db).0);
-        let mut next = (*current).clone();
-        next.by_path = Arc::new(HashMap::new());
-        next.by_id = Arc::new(HashMap::new());
-        if next != *current {
-            input
-                .set_identity(&mut self.db)
-                .to(SharedWorkspaceIdentity(Arc::new(next)));
+        if !self.workspace_identity_work.by_path.is_empty()
+            || !self.workspace_identity_work.by_id.is_empty()
+        {
+            self.workspace_identity_work.by_path.clear();
+            self.workspace_identity_work.by_id.clear();
+            self.workspace_identity_dirty = true;
         }
     }
 
     pub fn assign_workspace_sequence(&mut self, path: &str) -> u32 {
-        let input = self.workspace_identity_input_mut();
-        let current = Arc::clone(&input.identity(&self.db).0);
-        // Already numbered: `assign_sequence` would rewrite `order[sequence] = path` with the same value and find
-        // `next == current`. Answer from the shared map without deep-cloning it.
-        if let Some(&sequence) = current.sequence.get(path) {
+        if let Some(&sequence) = self.workspace_identity_work.sequence.get(path) {
             return sequence;
         }
-        let mut next = (*current).clone();
-        let sequence = next.assign_sequence(path);
-        debug_assert!(next != *current);
-        input
-            .set_identity(&mut self.db)
-            .to(SharedWorkspaceIdentity(Arc::new(next)));
+        let sequence = self.workspace_identity_work.next_sequence;
+        self.workspace_identity_work.next_sequence += 1;
+        self.workspace_identity_work
+            .sequence
+            .insert(path.to_string(), sequence);
+        self.workspace_identity_work
+            .order
+            .insert(sequence, path.to_string());
+        self.workspace_identity_dirty = true;
         sequence
     }
 
@@ -2555,6 +2575,28 @@ impl WorkspaceIdentity {
         };
         Arc::make_mut(&mut self.order).insert(sequence, path.to_string());
         sequence
+    }
+}
+
+/// The writer's mutable identity tables, published to the Salsa input only by `CppDatabaseHost::snapshot`.
+#[derive(Debug, Default)]
+struct WorkspaceIdentityWork {
+    order: BTreeMap<u32, String>,
+    sequence: HashMap<String, u32>,
+    next_sequence: u32,
+    by_path: HashMap<String, FileId>,
+    by_id: HashMap<FileId, String>,
+}
+
+impl WorkspaceIdentityWork {
+    fn to_identity(&self) -> WorkspaceIdentity {
+        WorkspaceIdentity {
+            order: Arc::new(self.order.clone()),
+            sequence: Arc::new(self.sequence.clone()),
+            next_sequence: self.next_sequence,
+            by_path: Arc::new(self.by_path.clone()),
+            by_id: Arc::new(self.by_id.clone()),
+        }
     }
 }
 

@@ -609,7 +609,7 @@ impl<F: FileProvider + Clone> Session<F> {
     pub(crate) fn known_macros_of(&self, path: &Path, text: &str) -> Option<Arc<MacroEnvironment>> {
         let hash = cache::content_hash(text);
         let published = {
-            let host = self
+            let mut host = self
                 .database
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
