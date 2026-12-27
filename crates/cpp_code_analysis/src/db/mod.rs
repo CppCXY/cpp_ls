@@ -853,6 +853,16 @@ impl CppSnapshot {
         let Some(expression) = sema::resolve::expression_at(&view.root, offset.get()) else {
             return Some(Known::No);
         };
+        // **A parenthesised expression has the type of what it wraps.** Step through the parentheses with the same
+        // snapshot lookup on the inner expression's reading offset.
+        if cpp_parser::CppSyntaxKind::from(expression.kind())
+            == cpp_parser::CppSyntaxKind::ParenExpr
+            && let Some(inner) = expression.children().next()
+        {
+            let at = file::coordinates::ReadingOffset::new(usize::from(inner.text_range().start()));
+            return self.type_at(view, at);
+        }
+
         // **`sizeof` / `alignof` are a `size_t`** whatever they apply to. Like the engine, this is a shape test on
         // the expression text because the grammar spells both as a UnaryExpr/Initializer.
         {
