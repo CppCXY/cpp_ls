@@ -853,6 +853,22 @@ impl CppSnapshot {
         let Some(expression) = sema::resolve::expression_at(&view.root, offset.get()) else {
             return Some(Known::No);
         };
+        // **`sizeof` / `alignof` are a `size_t`** whatever they apply to. Like the engine, this is a shape test on
+        // the expression text because the grammar spells both as a UnaryExpr/Initializer.
+        {
+            let authored = expression.text().to_string();
+            let spelled = authored.trim_start();
+            if spelled.starts_with("sizeof") || spelled.starts_with("alignof") {
+                let computed = index::types::ComputedType::named("size_t", Vec::new());
+                return Some(Known::Yes(ExpressionType {
+                    expression: authored.trim().to_string(),
+                    type_of: computed.to_string(),
+                    type_value: Some(computed),
+                    file: view.path.clone(),
+                }));
+            }
+        }
+
         // **`new T` is a pointer to what it allocates** (the engine's NewExpr arm is a pure syntax read).
         if cpp_parser::CppSyntaxKind::from(expression.kind()) == cpp_parser::CppSyntaxKind::NewExpr
         {
