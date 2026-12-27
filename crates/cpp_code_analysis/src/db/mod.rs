@@ -902,6 +902,43 @@ impl CppSnapshot {
             }
         }
 
+        // **A conditional expression's type is the type its two branches agree on** (same type, or the wider of the
+        // pair) — both branch types come from snapshot type_at, and the agreement helper is pure.
+        if cpp_parser::CppSyntaxKind::from(expression.kind())
+            == cpp_parser::CppSyntaxKind::TernaryExpr
+        {
+            let branches: Vec<_> = expression.children().collect();
+            if let (Some(one), Some(other)) = (branches.get(1), branches.get(2)) {
+                let one_at =
+                    file::coordinates::ReadingOffset::new(usize::from(one.text_range().start()));
+                let other_at =
+                    file::coordinates::ReadingOffset::new(usize::from(other.text_range().start()));
+                if let (Some(Known::Yes(one_type)), Some(Known::Yes(other_type))) =
+                    (self.type_at(view, one_at), self.type_at(view, other_at))
+                    && let (Some(one_value), Some(other_value)) =
+                        (one_type.type_value.clone(), other_type.type_value.clone())
+                {
+                    let agreed = if one_value == other_value {
+                        Some(one_value)
+                    } else {
+                        sema::declarations::the_widest_of(&[one_value, other_value])
+                            .map(|widest| sema::types::parse_type_spelling(&widest))
+                    };
+                    if let Some(computed) = agreed {
+                        return Some(Known::Yes(ExpressionType {
+                            expression: expression.text().to_string().trim().to_string(),
+                            type_of: computed.to_string(),
+                            type_value: Some(computed),
+                            file: one_type.file,
+                        }));
+                    }
+                }
+            }
+            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
+                Box::from(expression.text().to_string().trim().to_string()),
+            )));
+        }
+
         // **A cast expression has the type it casts to**, whatever its operand is. `type_of_a_type_id` is the
         // pure syntax -> type reader the engine's CastExpr arm uses.
         if cpp_parser::CppSyntaxKind::from(expression.kind()) == cpp_parser::CppSyntaxKind::CastExpr
