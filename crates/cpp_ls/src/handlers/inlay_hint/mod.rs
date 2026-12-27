@@ -63,7 +63,9 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
-use crate::context::{RequestOutcome, ServerContextSnapshot, snapshot_query};
+use crate::context::{
+    RequestOutcome, ServerContextSnapshot, snapshot_database_query, snapshot_query,
+};
 use crate::util::{abbreviated_type, offset_at_position, position_in_file, uri_to_file_path};
 
 pub async fn on_inlay_hint(
@@ -73,6 +75,24 @@ pub async fn on_inlay_hint(
 ) -> RequestOutcome<Vec<InlayHint>> {
     let uri = params.text_document.uri;
     let requested = params.range;
+    // **No-hint configuration is answered without the Session lock.** The project's inlay switches are published
+    // in the snapshot's ConfigReport; when the feature (or every category it would use) is off, the answer is an
+    // empty list and no file has to be read, parsed or typed. Enabled configurations fall through unchanged.
+    let empty_by_configuration =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let inlay = snapshot.project_config().config.inlay.clone();
+            let any_category = inlay.parameter_names()
+                || inlay.types()
+                || inlay.template_arguments()
+                || inlay.enum_values()
+                || inlay.conversions()
+                || inlay.closing_braces();
+            (!inlay.enabled() || !any_category).then(Vec::new)
+        })
+        .await;
+    if let RequestOutcome::Ready(answer) = empty_by_configuration {
+        return RequestOutcome::Ready(answer);
+    }
     snapshot_query(context.analysis(), cancel_token, move |session| {
         let path = uri_to_file_path(&uri)?;
         // The hint APIs take a rendering's range and return file offsets: the visible range is mapped into the
