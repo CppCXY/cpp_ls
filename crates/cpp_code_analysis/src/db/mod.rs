@@ -856,6 +856,40 @@ impl CppSnapshot {
         if cpp_parser::CppSyntaxKind::from(expression.kind())
             != cpp_parser::CppSyntaxKind::IdentifierExpr
         {
+            // **Literals carry their type in their own token spelling** (`1u` -> unsigned int, `L"x"` -> const
+            // wchar_t*, `nullptr` -> nullptr_t). The literal half of `type_of_expression_memoed` is pure, so the
+            // snapshot can answer it too; everything else in the non-identifier space stays Unknown for now.
+            use cpp_parser::CppTokenKind;
+            let token = expression
+                .children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .map(|token| (CppTokenKind::from(token.kind()), token.text().to_string()))
+                .find(|(kind, _)| {
+                    !matches!(kind, CppTokenKind::Whitespace | CppTokenKind::Newline)
+                });
+            if let Some((kind, written_as)) = token {
+                let spelling = match kind {
+                    CppTokenKind::IntegerLiteral
+                    | CppTokenKind::FloatingLiteral
+                    | CppTokenKind::CharLiteral
+                    | CppTokenKind::StringLiteral => sema::literal::a_literal_type(&written_as),
+                    CppTokenKind::BoolLiteral
+                    | CppTokenKind::TrueKeyword
+                    | CppTokenKind::FalseKeyword => Some("bool"),
+                    CppTokenKind::NullptrLiteral | CppTokenKind::NullptrKeyword => {
+                        Some("nullptr_t")
+                    }
+                    _ => None,
+                };
+                if let Some(spelling) = spelling {
+                    return Some(Known::Yes(ExpressionType {
+                        expression: expression.text().to_string().trim().to_string(),
+                        type_of: spelling.to_string(),
+                        type_value: Some(sema::types::parse_type_spelling(spelling)),
+                        file: view.path.clone(),
+                    }));
+                }
+            }
             return Some(Known::Unknown(crate::UnknownReason::UnknownType(
                 Box::from("this expression"),
             )));
