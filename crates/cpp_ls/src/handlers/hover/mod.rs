@@ -159,7 +159,10 @@ pub async fn on_hover(
             if let Some(found) = the_attribute_at(&view, reading) {
                 return Some(markdown(found));
             }
-            module_declaration_hover(&view, reading)
+            if let Some(found) = module_declaration_hover(&view, reading) {
+                return Some(found);
+            }
+            hover_of_a_template_parameter_in_snapshot(&snapshot, &view, reading).map(markdown)
         })
         .await;
     match include_answer {
@@ -4115,6 +4118,48 @@ fn hover_of_a_compiler_macro(
     };
     Some(format!(
         "`{name}` — defined by the compilation command (`{said}`), not by a `#define` in a file"
+    ))
+}
+
+/// The template-parameter card over published snapshot inputs: the scope tree says the parameter, and
+/// `snapshot.file` supplies the declaration's line index for the `Declared in` location.
+fn hover_of_a_template_parameter_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<String> {
+    let Known::Yes(binding) = sema::resolve::definition_at(&view.scopes, &view.root, offset.get())
+    else {
+        return None;
+    };
+    if binding.kind != BindingKind::TemplateParameter {
+        return None;
+    }
+    let name = binding.name.identifier_text()?;
+    let in_the_file = view.file_offset_of(offset)?;
+    let declaring = snapshot.file(snapshot.file_id_for_path(&view.path)?)?;
+    let where_it_is = match util::position_in_file(&declaring, in_the_file.get()) {
+        Some(position) => format!(
+            "`{}:{}:{}`",
+            declaring
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| declaring.path.display().to_string()),
+            position.line + 1,
+            position.character + 1
+        ),
+        None => format!(
+            "`{}`",
+            declaring
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| declaring.path.display().to_string())
+        ),
+    };
+    Some(format!(
+        "`{name}` — a template parameter\n\nDeclared in {where_it_is}"
     ))
 }
 
