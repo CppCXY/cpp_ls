@@ -33,6 +33,7 @@
   由 snapshot definitions_at 直接给出 ExpressionType；其它表达式仍 Unknown，回退不变。
 - `0390f9d4`：type_at 再覆盖纯字面量（整数/浮点/字符/字符串/bool/nullptr，按 token 拼写取类型）；其余表达式仍 Unknown。
 - `45412f53`：type_at 覆盖 `this`（scope tree 的 enclosing class → ComputedType::named）；其余表达式仍 Unknown。
+- `1b21010b`：type_at 覆盖 `new` 表达式（new_expression_allocates → Pointer(parse_type_spelling)）；其余 Unknown。
 - `128c8c61`：WorkspaceIdentity 改用 writer-side 工作 maps，`snapshot()` 时一次发布；summary 插入/forget 不再为取
   order/FileId 触发 identity snapshot。4000 首次注册 + 一次 snapshot 从 ~614ms 降到 ~1.6ms。
 
