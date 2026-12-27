@@ -902,6 +902,28 @@ impl CppSnapshot {
             }
         }
 
+        // **A cast expression has the type it casts to**, whatever its operand is. `type_of_a_type_id` is the
+        // pure syntax -> type reader the engine's CastExpr arm uses.
+        if cpp_parser::CppSyntaxKind::from(expression.kind()) == cpp_parser::CppSyntaxKind::CastExpr
+        {
+            let target = expression.children().find(|child| {
+                cpp_parser::CppSyntaxKind::from(child.kind()) == cpp_parser::CppSyntaxKind::TypeId
+            });
+            if let Some(target) = target
+                && let Some(computed) = sema::types::type_of_a_type_id(&target)
+            {
+                return Some(Known::Yes(ExpressionType {
+                    expression: expression.text().to_string().trim().to_string(),
+                    type_of: computed.to_string(),
+                    type_value: Some(computed),
+                    file: view.path.clone(),
+                }));
+            }
+            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
+                Box::from(expression.text().to_string().trim().to_string()),
+            )));
+        }
+
         // **`sizeof` / `alignof` are a `size_t`** whatever they apply to. Like the engine, this is a shape test on
         // the expression text because the grammar spells both as a UnaryExpr/Initializer.
         {
