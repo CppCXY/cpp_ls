@@ -902,6 +902,54 @@ impl CppSnapshot {
             }
         }
 
+        // **A comparison/logical operator yields `bool`** — C++'s own answer for every non-overloaded operand
+        // pair. Only when both operand types are snapshot-known and are builtin (Primary / Pointer) so an overloaded
+        // operator on a class is left to the engine. The comma operator is its right operand's type when known.
+        if cpp_parser::CppSyntaxKind::from(expression.kind())
+            == cpp_parser::CppSyntaxKind::BinaryExpr
+            && let Some((operator, left, right)) = index::project::binary_operands_of(&expression)
+        {
+            let right_at =
+                file::coordinates::ReadingOffset::new(usize::from(right.text_range().start()));
+            if operator == ","
+                && let Some(Known::Yes(found)) = self.type_at(view, right_at)
+            {
+                return Some(Known::Yes(found));
+            }
+            if matches!(
+                operator.as_str(),
+                "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||"
+            ) {
+                let left_at =
+                    file::coordinates::ReadingOffset::new(usize::from(left.text_range().start()));
+                if let (Some(Known::Yes(one)), Some(Known::Yes(other))) =
+                    (self.type_at(view, left_at), self.type_at(view, right_at))
+                    && matches!(
+                        one.type_value,
+                        Some(
+                            index::types::ComputedType::Primary(_)
+                                | index::types::ComputedType::Pointer(_)
+                        )
+                    )
+                    && matches!(
+                        other.type_value,
+                        Some(
+                            index::types::ComputedType::Primary(_)
+                                | index::types::ComputedType::Pointer(_)
+                        )
+                    )
+                {
+                    let computed = index::types::ComputedType::named("bool", Vec::new());
+                    return Some(Known::Yes(ExpressionType {
+                        expression: expression.text().to_string().trim().to_string(),
+                        type_of: computed.to_string(),
+                        type_value: Some(computed),
+                        file: view.path.clone(),
+                    }));
+                }
+            }
+        }
+
         // **A conditional expression's type is the type its two branches agree on** (same type, or the wider of the
         // pair) — both branch types come from snapshot type_at, and the agreement helper is pure.
         if cpp_parser::CppSyntaxKind::from(expression.kind())
