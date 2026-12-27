@@ -52,12 +52,18 @@ use cpp_toolchain::include::config::CompilerConfig;
 use cpp_toolchain::preprocess::cooked::RenderedCooked;
 
 use crate::DeclFact;
+use crate::DeclKind;
+use crate::DeclModifiers;
 use crate::FileSummary;
+use crate::ProjectMacro;
 use crate::SummaryKey;
 use crate::file::view::FileView;
 use crate::file::view::ParsedView;
 use crate::file::view::TokensOf;
 use crate::file::view::WrittenFile;
+use crate::index::params::ParameterFact;
+use crate::index::project::{FactRef, VisibleDeclaration};
+use crate::index::types::ComputedType;
 use crate::preprocess::directive::SpannedDirective;
 use crate::preprocess::directive::scan_directives;
 use crate::summarize;
@@ -841,10 +847,11 @@ impl CppSnapshot {
         fact.returns.computed().map(|spelling| spelling.to_string())
     }
 
-    /// Snapshot equivalent of `Session::type_at`, **for the simple identifier case only**: an identifier expression
-    /// whose definitions the snapshot resolves to exactly one variable with a computed declared type. Anything else
-    /// (member access, calls, operators, templates, `auto`, overload sets) is still `Unknown` and the caller keeps
-    /// its existing fallback — this is the first snapshot-native type answer, not the general type engine.
+    /// **The full type engine on published snapshot inputs.** The `TypeIndex` implementation above lets
+    /// `type_of_expression_memoed` run unchanged over `&CppSnapshot`; the declaring closure reads other files through
+    /// `CppSnapshot::view`. This replaces the earlier hand-written simple-expression subset with the same answer
+    /// `Session::type_at` gives (including members, templates, overloads and aliases), for every expression the
+    /// published snapshot can see.
     pub fn type_at(
         &self,
         view: &FileView,
@@ -853,322 +860,29 @@ impl CppSnapshot {
         let Some(expression) = sema::resolve::expression_at(&view.root, offset.get()) else {
             return Some(Known::No);
         };
-        // **A parenthesised expression has the type of what it wraps.** Step through the parentheses with the same
-        // snapshot lookup on the inner expression's reading offset.
-        if cpp_parser::CppSyntaxKind::from(expression.kind())
-            == cpp_parser::CppSyntaxKind::ParenExpr
-            && let Some(inner) = expression.children().next()
-        {
-            let at = file::coordinates::ReadingOffset::new(usize::from(inner.text_range().start()));
-            return self.type_at(view, at);
-        }
-
-        // **Unary `*` and `&` over a snapshot-known operand type** — the type-level arithmetic is pure once the
-        // operand's type is known. `*p` only for a pointer (class operator* / iterator models still need the index
-        // and stay Unknown); `&x` wraps the operand type in a pointer, or decays a function type, exactly like the
-        // engine's address-of arm.
-        if cpp_parser::CppSyntaxKind::from(expression.kind())
-            == cpp_parser::CppSyntaxKind::UnaryExpr
-        {
-            let offset_of = |operand: &cpp_parser::CppSyntaxNode| {
-                file::coordinates::ReadingOffset::new(usize::from(operand.text_range().start()))
-            };
-            if let Some(operand) = index::project::unary_operand_with(&expression, "*")
-                && let Some(Known::Yes(inner)) = self.type_at(view, offset_of(&operand))
-                && let Some(index::types::ComputedType::Pointer(pointee)) = inner.type_value
-            {
-                let computed = (*pointee).clone();
-                return Some(Known::Yes(ExpressionType {
-                    expression: expression.text().to_string().trim().to_string(),
-                    type_of: computed.to_string(),
-                    type_value: Some(computed),
-                    file: inner.file,
-                }));
-            }
-            if let Some(operand) = index::project::unary_operand_with(&expression, "&")
-                && let Some(Known::Yes(inner)) = self.type_at(view, offset_of(&operand))
-                && let Some(value) = inner.type_value
-            {
-                let computed = match value {
-                    value @ index::types::ComputedType::Function(_) => value.decay(),
-                    other => index::types::ComputedType::Pointer(std::sync::Arc::new(other)),
-                };
-                return Some(Known::Yes(ExpressionType {
-                    expression: expression.text().to_string().trim().to_string(),
-                    type_of: computed.to_string(),
-                    type_value: Some(computed),
-                    file: inner.file,
-                }));
-            }
-        }
-
-        // **A comparison/logical operator yields `bool`** — C++'s own answer for every non-overloaded operand
-        // pair. Only when both operand types are snapshot-known and are builtin (Primary / Pointer) so an overloaded
-        // operator on a class is left to the engine. The comma operator is its right operand's type when known.
-        if cpp_parser::CppSyntaxKind::from(expression.kind())
-            == cpp_parser::CppSyntaxKind::BinaryExpr
-            && let Some((operator, left, right)) = index::project::binary_operands_of(&expression)
-        {
-            let right_at =
-                file::coordinates::ReadingOffset::new(usize::from(right.text_range().start()));
-            if operator == ","
-                && let Some(Known::Yes(found)) = self.type_at(view, right_at)
-            {
-                return Some(Known::Yes(found));
-            }
-            if matches!(
-                operator.as_str(),
-                "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||"
-            ) {
-                let left_at =
-                    file::coordinates::ReadingOffset::new(usize::from(left.text_range().start()));
-                if let (Some(Known::Yes(one)), Some(Known::Yes(other))) =
-                    (self.type_at(view, left_at), self.type_at(view, right_at))
-                    && matches!(
-                        one.type_value,
-                        Some(
-                            index::types::ComputedType::Primary(_)
-                                | index::types::ComputedType::Pointer(_)
-                        )
-                    )
-                    && matches!(
-                        other.type_value,
-                        Some(
-                            index::types::ComputedType::Primary(_)
-                                | index::types::ComputedType::Pointer(_)
-                        )
-                    )
-                {
-                    let computed = index::types::ComputedType::named("bool", Vec::new());
-                    return Some(Known::Yes(ExpressionType {
-                        expression: expression.text().to_string().trim().to_string(),
-                        type_of: computed.to_string(),
-                        type_value: Some(computed),
-                        file: view.path.clone(),
-                    }));
-                }
-            } else if !matches!(
-                operator.as_str(),
-                "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||"
-            ) {
-                let left_at =
-                    file::coordinates::ReadingOffset::new(usize::from(left.text_range().start()));
-                // **An assignment yields the left operand's type** (the engine's rule). Snapshot-known left type
-                // is enough: no arithmetic conversion is involved.
-                if matches!(
-                    operator.as_str(),
-                    "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
-                ) && let Some(Known::Yes(found)) = self.type_at(view, left_at)
-                {
-                    return Some(Known::Yes(ExpressionType {
-                        expression: expression.text().to_string().trim().to_string(),
-                        ..found
-                    }));
-                }
-                // **When both operands already have the same snapshot-known type**, the engine accepts that type
-                // as the result of arithmetic — except a pointer difference (not a pointer result) and a class-left
-                // pipe (could be a range adaptor).
-                if let (Some(Known::Yes(one)), Some(Known::Yes(other))) =
-                    (self.type_at(view, left_at), self.type_at(view, right_at))
-                    && let (Some(one_value), Some(other_value)) =
-                        (one.type_value.clone(), other.type_value.clone())
-                    && one_value == other_value
-                    && !(operator == "-" && one_value.pointee().is_some())
-                    && !(operator == "|" && one_value.class_name().is_some())
-                {
-                    return Some(Known::Yes(ExpressionType {
-                        expression: expression.text().to_string().trim().to_string(),
-                        type_of: one_value.to_string(),
-                        type_value: Some(one_value),
-                        file: one.file,
-                    }));
-                }
-            }
-        }
-
-        // **A conditional expression's type is the type its two branches agree on** (same type, or the wider of the
-        // pair) — both branch types come from snapshot type_at, and the agreement helper is pure.
-        if cpp_parser::CppSyntaxKind::from(expression.kind())
-            == cpp_parser::CppSyntaxKind::TernaryExpr
-        {
-            let branches: Vec<_> = expression.children().collect();
-            if let (Some(one), Some(other)) = (branches.get(1), branches.get(2)) {
-                let one_at =
-                    file::coordinates::ReadingOffset::new(usize::from(one.text_range().start()));
-                let other_at =
-                    file::coordinates::ReadingOffset::new(usize::from(other.text_range().start()));
-                if let (Some(Known::Yes(one_type)), Some(Known::Yes(other_type))) =
-                    (self.type_at(view, one_at), self.type_at(view, other_at))
-                    && let (Some(one_value), Some(other_value)) =
-                        (one_type.type_value.clone(), other_type.type_value.clone())
-                {
-                    let agreed = if one_value == other_value {
-                        Some(one_value)
-                    } else {
-                        sema::declarations::the_widest_of(&[one_value, other_value])
-                            .map(|widest| sema::types::parse_type_spelling(&widest))
-                    };
-                    if let Some(computed) = agreed {
-                        return Some(Known::Yes(ExpressionType {
-                            expression: expression.text().to_string().trim().to_string(),
-                            type_of: computed.to_string(),
-                            type_value: Some(computed),
-                            file: one_type.file,
-                        }));
-                    }
-                }
-            }
-            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
-                Box::from(expression.text().to_string().trim().to_string()),
-            )));
-        }
-
-        // **A cast expression has the type it casts to**, whatever its operand is. `type_of_a_type_id` is the
-        // pure syntax -> type reader the engine's CastExpr arm uses.
-        if cpp_parser::CppSyntaxKind::from(expression.kind()) == cpp_parser::CppSyntaxKind::CastExpr
-        {
-            let target = expression.children().find(|child| {
-                cpp_parser::CppSyntaxKind::from(child.kind()) == cpp_parser::CppSyntaxKind::TypeId
-            });
-            if let Some(target) = target
-                && let Some(computed) = sema::types::type_of_a_type_id(&target)
-            {
-                return Some(Known::Yes(ExpressionType {
-                    expression: expression.text().to_string().trim().to_string(),
-                    type_of: computed.to_string(),
-                    type_value: Some(computed),
-                    file: view.path.clone(),
-                }));
-            }
-            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
-                Box::from(expression.text().to_string().trim().to_string()),
-            )));
-        }
-
-        // **`sizeof` / `alignof` are a `size_t`** whatever they apply to. Like the engine, this is a shape test on
-        // the expression text because the grammar spells both as a UnaryExpr/Initializer.
-        {
-            let authored = expression.text().to_string();
-            let spelled = authored.trim_start();
-            if spelled.starts_with("sizeof") || spelled.starts_with("alignof") {
-                let computed = index::types::ComputedType::named("size_t", Vec::new());
-                return Some(Known::Yes(ExpressionType {
-                    expression: authored.trim().to_string(),
-                    type_of: computed.to_string(),
-                    type_value: Some(computed),
-                    file: view.path.clone(),
-                }));
-            }
-        }
-
-        // **`new T` is a pointer to what it allocates** (the engine's NewExpr arm is a pure syntax read).
-        if cpp_parser::CppSyntaxKind::from(expression.kind()) == cpp_parser::CppSyntaxKind::NewExpr
-        {
-            if let Some(allocated) = index::project::new_expression_allocates(&expression) {
-                let computed = index::types::ComputedType::Pointer(std::sync::Arc::new(
-                    sema::types::parse_type_spelling(&allocated),
-                ));
-                return Some(Known::Yes(ExpressionType {
-                    expression: expression.text().to_string().trim().to_string(),
-                    type_of: computed.to_string(),
-                    type_value: Some(computed),
-                    file: view.path.clone(),
-                }));
-            }
-            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
-                Box::from(expression.text().to_string().trim().to_string()),
-            )));
-        }
-        // **`this` is a keyword value, not a declaration lookup**: its type is a pointer to the class of the
-        // enclosing definition. The scope-tree half of that rule is pure, like the engine's own `this` arm.
-        if expression.text().to_string().trim() == "this" {
-            let at = usize::from(expression.text_range().start());
-            if let Some(class) = index::project::class_of_the_enclosing_definition(&view.scopes, at)
-            {
-                let computed = index::types::ComputedType::named(class, Vec::new());
-                return Some(Known::Yes(ExpressionType {
-                    expression: "this".to_string(),
-                    type_of: computed.to_string(),
-                    type_value: Some(computed),
-                    file: view.path.clone(),
-                }));
-            }
-            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
-                Box::from("this"),
-            )));
-        }
-        if cpp_parser::CppSyntaxKind::from(expression.kind())
-            != cpp_parser::CppSyntaxKind::IdentifierExpr
-        {
-            // **Literals carry their type in their own token spelling** (`1u` -> unsigned int, `L"x"` -> const
-            // wchar_t*, `nullptr` -> nullptr_t). The literal half of `type_of_expression_memoed` is pure, so the
-            // snapshot can answer it too; everything else in the non-identifier space stays Unknown for now.
-            use cpp_parser::CppTokenKind;
-            let token = expression
-                .children_with_tokens()
-                .filter_map(|element| element.into_token())
-                .map(|token| (CppTokenKind::from(token.kind()), token.text().to_string()))
-                .find(|(kind, _)| {
-                    !matches!(kind, CppTokenKind::Whitespace | CppTokenKind::Newline)
-                });
-            if let Some((kind, written_as)) = token {
-                let spelling = match kind {
-                    CppTokenKind::IntegerLiteral
-                    | CppTokenKind::FloatingLiteral
-                    | CppTokenKind::CharLiteral
-                    | CppTokenKind::StringLiteral => sema::literal::a_literal_type(&written_as),
-                    CppTokenKind::BoolLiteral
-                    | CppTokenKind::TrueKeyword
-                    | CppTokenKind::FalseKeyword => Some("bool"),
-                    CppTokenKind::NullptrLiteral | CppTokenKind::NullptrKeyword => {
-                        Some("nullptr_t")
-                    }
-                    _ => None,
-                };
-                if let Some(spelling) = spelling {
-                    return Some(Known::Yes(ExpressionType {
-                        expression: expression.text().to_string().trim().to_string(),
-                        type_of: spelling.to_string(),
-                        type_value: Some(sema::types::parse_type_spelling(spelling)),
-                        file: view.path.clone(),
-                    }));
-                }
-            }
-            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
-                Box::from("this expression"),
-            )));
-        }
-        let start =
-            file::coordinates::ReadingOffset::new(usize::from(expression.text_range().start()));
-        let Some(Known::Yes(found)) = self.definitions_at(view, start) else {
-            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
-                Box::from("this expression"),
-            )));
+        let written = expression.text().to_string().trim().to_string();
+        let memo = index::project::TypeMemo::sharing(view.shapes());
+        let answer = match index::project::type_of_expression_memoed(
+            &memo,
+            memo.shapes(),
+            self,
+            &mut |path| self.view(path),
+            &view.scopes,
+            &view.root,
+            &view.path,
+            &expression,
+            0,
+        ) {
+            Known::Yes((type_of, file)) => Known::Yes(ExpressionType {
+                expression: written,
+                type_of: type_of.to_string(),
+                type_value: Some(type_of),
+                file,
+            }),
+            Known::Unknown(reason) => Known::Unknown(reason),
+            Known::No => Known::No,
         };
-        if found.found.len() != 1 {
-            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
-                Box::from("this expression"),
-            )));
-        }
-        let Some((declaring, fact)) = self.definition_parts(&found.found[0]) else {
-            return None;
-        };
-        if fact.kind != crate::DeclKind::Variable {
-            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
-                Box::from("this expression"),
-            )));
-        }
-        let Some(computed) = fact.type_of.computed() else {
-            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
-                Box::from("this expression"),
-            )));
-        };
-        Some(Known::Yes(ExpressionType {
-            expression: expression.text().to_string().trim().to_string(),
-            type_of: computed.to_string(),
-            type_value: Some(computed.as_ref().clone()),
-            file: declaring,
-        }))
+        Some(answer)
     }
 
     pub fn header_at(
@@ -4125,5 +3839,151 @@ mod tests {
             std::panic::resume_unwind(Box::new(salsa::Cancelled::Local))
         });
         assert!(result.is_err());
+    }
+}
+
+impl crate::index::project::TypeIndex for CppSnapshot {
+    fn member_name(&self, member: &ProjectMember) -> String {
+        CppSnapshot::member_name(self, member)
+    }
+    fn files_declaring(&self, name: &str, visible_from: &Path) -> Vec<VisibleDeclaration> {
+        CppSnapshot::files_declaring(self, name, visible_from)
+    }
+    fn definition(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinition> {
+        CppSnapshot::definition(self, name, visible_from)
+    }
+    fn type_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr> {
+        CppSnapshot::type_spelling_of(self, fact)
+    }
+    fn definition_fact(&self, definition: &ProjectDefinition) -> Option<DeclFact> {
+        CppSnapshot::definition_fact(self, definition)
+    }
+    fn definitions(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinitions> {
+        CppSnapshot::definitions(self, name, visible_from)
+    }
+    fn computed_type_of(&self, fact: &DeclFact) -> Option<ComputedType> {
+        CppSnapshot::computed_type_of(self, fact)
+    }
+    fn member_fact(&self, member: &ProjectMember) -> Option<DeclFact> {
+        CppSnapshot::member_fact(self, member)
+    }
+    fn template_parameters_for(
+        &self,
+        class: &str,
+        visible_from: &Path,
+        arguments: &[String],
+    ) -> Vec<String> {
+        CppSnapshot::template_parameters_for(self, class, visible_from, arguments)
+    }
+    fn definition_path(&self, definition: &ProjectDefinition) -> Option<PathBuf> {
+        CppSnapshot::definition_path(self, definition)
+    }
+    fn parameter_type(&self, parameter: &ParameterFact) -> Option<ComputedType> {
+        CppSnapshot::parameter_type(self, parameter)
+    }
+    fn template_parameter_defaults_for(
+        &self,
+        class: &str,
+        visible_from: &Path,
+        arguments: &[String],
+    ) -> Vec<String> {
+        CppSnapshot::template_parameter_defaults_for(self, class, visible_from, arguments)
+    }
+    fn fact_ref_matching(&self, path: &Path, fact: &DeclFact) -> Option<FactRef> {
+        CppSnapshot::fact_ref_matching(self, path, fact)
+    }
+    fn summary(&self, path: &Path) -> Option<Arc<FileSummary>> {
+        CppSnapshot::summary(self, path)
+    }
+    fn member_kind(&self, member: &ProjectMember) -> Option<DeclKind> {
+        CppSnapshot::member_kind(self, member)
+    }
+    fn parameter_facts_of(&self, file: &Path, fact: &DeclFact) -> Arc<[ParameterFact]> {
+        CppSnapshot::parameter_facts_of(self, file, fact)
+    }
+    fn member_path(&self, member: &ProjectMember) -> Option<PathBuf> {
+        CppSnapshot::member_path(self, member)
+    }
+    fn member_display_fact(&self, member: &ProjectMember) -> Option<DeclFact> {
+        CppSnapshot::member_display_fact(self, member)
+    }
+    fn member_computed_type(&self, member: &ProjectMember) -> Option<ComputedType> {
+        CppSnapshot::member_computed_type(self, member)
+    }
+    fn intern_a_view_fact(
+        &self,
+        path: &Path,
+        fact: DeclFact,
+        parameters: Box<[ParameterFact]>,
+    ) -> FactRef {
+        CppSnapshot::intern_a_view_fact(self, path, fact, parameters)
+    }
+    fn declarations_in_reachable(
+        &self,
+        scope: &str,
+        visible_from: &Path,
+    ) -> Vec<VisibleDeclaration> {
+        CppSnapshot::declarations_in_reachable(self, scope, visible_from)
+    }
+    fn fact(&self, reference: FactRef) -> Option<DeclFact> {
+        CppSnapshot::fact(self, reference)
+    }
+    fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(DeclFact, PathBuf)> {
+        CppSnapshot::definition_parts(self, definition).map(|(file, fact)| (fact, file))
+    }
+    fn member_type_spelling(&self, member: &ProjectMember) -> Option<String> {
+        CppSnapshot::member_type_spelling(self, member)
+    }
+    fn scope_names_a_class(&self, scope: &str, visible_from: &Path) -> bool {
+        CppSnapshot::scope_names_a_class(self, scope, visible_from)
+    }
+    fn returns_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr> {
+        CppSnapshot::returns_spelling_of(self, fact).map(Into::into)
+    }
+    fn computed_returns_of(&self, fact: &DeclFact) -> Option<ComputedType> {
+        CppSnapshot::computed_returns_of(self, fact)
+    }
+    fn parameter_types_of(&self, file: &Path, fact: &DeclFact) -> Vec<ComputedType> {
+        CppSnapshot::parameter_types_of(self, file, fact)
+    }
+    fn template_parameters_of(&self, class: &str, visible_from: &Path) -> Vec<String> {
+        CppSnapshot::template_parameters_of(self, class, visible_from)
+    }
+    fn definitions_in_scope(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinitions> {
+        CppSnapshot::definitions_in_scope(self, name, visible_from).unwrap_or(Known::Unknown(
+            crate::UnknownReason::NotDeclaredHere(Box::from(name.to_string())),
+        ))
+    }
+    fn every_fact_named(&self, name: &str) -> Vec<(PathBuf, DeclFact)> {
+        CppSnapshot::every_fact_named(self, name).unwrap_or_default()
+    }
+    fn member_parameter_list(&self, member: &ProjectMember) -> Option<String> {
+        CppSnapshot::member_parameter_list(self, member)
+    }
+    fn member_returns_spelling(&self, member: &ProjectMember) -> Option<String> {
+        CppSnapshot::member_returns_spelling(self, member)
+    }
+    fn member_modifiers(&self, member: &ProjectMember) -> Option<DeclModifiers> {
+        CppSnapshot::member_modifiers(self, member)
+    }
+    fn macro_definition(
+        &self,
+        name: &str,
+        visible_from: &Path,
+        offset: usize,
+    ) -> Known<ProjectMacro> {
+        CppSnapshot::macro_definition(self, name, visible_from, offset).unwrap_or(Known::Unknown(
+            crate::UnknownReason::NotDeclaredHere(Box::from(name.to_string())),
+        ))
+    }
+    fn path_of(&self, file: FileId) -> Option<PathBuf> {
+        CppSnapshot::path_of(self, file)
+    }
+    fn compiler_builtin(
+        &self,
+        name: &str,
+        argument_count: Option<usize>,
+    ) -> Option<&'static index::builtins::BuiltinFunction> {
+        CppSnapshot::compiler_builtin(self, name, argument_count)
     }
 }
