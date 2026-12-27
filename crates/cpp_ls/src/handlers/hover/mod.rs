@@ -169,6 +169,16 @@ pub async fn on_hover(
             if let Some(card) = module_import_hover_in_snapshot(&snapshot, &view, reading) {
                 return Some(card);
             }
+            // **A Doxygen command in a comment** (`@param`, `@return`, …): comments declare nothing, so this is
+            // pure written-text + vocabulary and cannot shadow a declaration card.
+            if let Some(found) = doc_command_at(
+                view.written_text().unwrap_or(&view.source),
+                in_the_file.get(),
+            )
+            .and_then(|name| vocabulary::command_hover(&name))
+            {
+                return Some(markdown(found));
+            }
             // **A directive keyword's own hover** (`#ifdef`, `#define`, …) is a text fact: the written directive
             // list plus the word under the cursor, no Session. Macro names inside the directive still need the
             // macro environment and fall through to the Session path.
