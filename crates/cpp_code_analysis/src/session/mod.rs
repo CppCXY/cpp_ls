@@ -1891,6 +1891,7 @@ mod memory;
 mod module_graph;
 mod navigation;
 pub use navigation::selection_chain_of_view;
+pub(crate) use navigation::{ClassificationContext, classified_names_with};
 mod pump;
 mod queries;
 pub use queries::module_imports_from_snapshot;

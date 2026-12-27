@@ -3,8 +3,10 @@
 //! Moved here from `session/mod.rs` without a change.
 
 use super::*;
+use crate::DeclFact;
 use crate::doc;
 use crate::file;
+use crate::file::view::WrittenFile;
 use crate::folding;
 use crate::format;
 use crate::index;
@@ -29,275 +31,11 @@ impl<F: FileProvider + Clone> Session<F> {
     /// with different ones. A caller that publishes these should therefore publish them again once
     /// [`Session::pending`] reaches zero.
     pub fn classified_names(&self, view: &FileView) -> Vec<semantic::Name> {
-        use cpp_parser::CppTokenKind;
-        let mut names =
-            semantic::classified_names_in_family(self.store.index(), view, self.config.language());
+        classified_names_with(self, view)
+    }
 
-        // **The predefined macros, which no file declares.** `__LINE__`, `__FILE__`, `__DATE__`, `__TIME__`,
-        // `__cplusplus` and the compiler's own five hundred are defined by the *compiler*, so the walk above — which
-        // classifies a name by the declaration it resolves to — has nothing to say about them, and an editor drew
-        // `__LINE__` as "standard token type: Other" (reported, with the inspector's own reading). The two tables are
-        // this session's: the standard's own (a constant, per language) and the toolchain's `-dM` output.
-        //
-        // The tokens are the **rendering's**, like the walk's, and this runs before the placement loop for the same
-        // reason: a range still in rendering coordinates is what that loop translates.
-        let language = self.config_for(&view.path).language_for(&view.path);
-        let mut claimed: HashSet<usize> =
-            names.iter().map(|name| name.range.start_offset).collect();
-        for token in view.tree.get_tokens() {
-            if token.kind != CppTokenKind::Identifier {
-                continue;
-            }
-            // A predefined macro is spelled with leading underscores on both sides; nothing else in the file needs the
-            // two table lookups below.
-            let Some(text) = view.get_token_text(token.range) else {
-                continue;
-            };
-            if !text.starts_with('_') {
-                continue;
-            }
-            let start = token.range.start_offset;
-            if claimed.contains(&start) {
-                continue;
-            }
-            // **Three sources, because no one of them holds them all**: the standard's constant macros
-            // (`__cplusplus`), the standard's position-dependent ones (`__LINE__`, which `-dM` never prints), and the
-            // toolchain's `-dM` table (`__GNUC__`). Reported from an editor: `__LINE__ << __FILE__ << __DATE__ <<
-            // __TIME__` was drawn as plain identifiers.
-            let is_predefined = the_standards_own_macro(text, &language).is_some()
-                || a_macro_whose_value_depends_on_the_use(text)
-                || self.predefined_macro(text, &view.path).is_some();
-            if !is_predefined {
-                continue;
-            }
-            claimed.insert(start);
-            names.push(semantic::Name {
-                range: token.range,
-                kind: semantic::NameKind::Macro,
-                declaration: false,
-                modifiers: Vec::new(),
-                provenance: semantic::Provenance::Macro,
-            });
-        }
-
-        // **The ranges are moved out of the rendering and into the file, and only ranges this file wrote survive.**
-        //
-        // The semantic-tokens consumer places every range over `file.text[range]`. Mapping a token of a macro body
-        // (or of an inlined header) through its **reported** position puts it over the invocation: the expansion of
-        // `TEST_CPP_LOG` contains `std`, and placing that token through the invocation's range painted the first
-        // three letters of `TEST_CPP_LOG` as a namespace. A range made of macro arguments still maps because the
-        // argument is written here; a body token has no position here and is dropped.
-        let mut placed = Vec::with_capacity(names.len());
-        for mut name in names {
-            let Some(range) = view.written_range_of(name.range) else {
-                continue;
-            };
-            name.range = range;
-            placed.push(name);
-        }
-        names = placed;
-
-        // **And the identifiers only the file's own text has.**
-        //
-        // The walk iterates `view.tree.get_tokens()` — the **rendering's** tokens — so a name the cook removed is not
-        // in it at all: an identifier in an untaken `#if` branch, or in the body of a function-like macro. Those are
-        // names the reader is looking at, and the module's own words are that this reads "the file's own bindings and
-        // macro directives". `a_macro_in_an_untaken_branch_is_still_a_macro` is the test that says so, and it answered
-        // `None` against `Some(Macro)`.
-        //
-        // A parse of the file's own text sees them, **in the file's coordinates already** — so nothing here is
-        // translated, and the two passes meet in one numbering. Deduplicated by where the name starts, with the
-        // rendering's answer winning: it is the one that carries the macro and binding facts.
-        //
-        // The guard is "the two readings differ", because a file the cook did not change needs no second pass — and
-        // the cost when they do differ is a second walk, which the `Classify` stage timer in
-        // `examples/semantic_probe.rs` measures.
-        // **Macro names from the written reading.** The rendered tree has neither the `#define` names nor an
-        // invocation the cook expanded; the written tokens have both. Macro names are a preprocessor fact, so this
-        // supplement belongs to the token/directive layer rather than to a second C++ parse.
-        if view.written_text().is_some()
-            && let Some(written) = self.written_file(&view.path)
-        {
-            let definitions =
-                semantic::macro_names_in_written(&written.tokens.source, &written.tokens.tokens);
-            let included_macros = self.store.index().macro_names_in_force(&view.path);
-            let invoked_macros: HashSet<usize> = view
-                .macro_invocations()
-                .map(|invocation| invocation.call_site.start_offset)
-                .collect();
-            let mut at_offset: HashMap<usize, usize> = names
-                .iter()
-                .enumerate()
-                .map(|(index, name)| (name.range.start_offset, index))
-                .collect();
-            for token in written.tokens.tokens.iter() {
-                if token.kind != CppTokenKind::Identifier {
-                    continue;
-                }
-                let Some(text) = written
-                    .tokens
-                    .source
-                    .get(token.range.start_offset..token.range.end_offset())
-                else {
-                    continue;
-                };
-                if at_offset.contains_key(&token.range.start_offset) {
-                    // The rendered reading already classified this name. A macro name in force is only a
-                    // preprocessor fact about the *spelling*, not proof that this occurrence expanded:
-                    // `std::max` and `list.remove` are members even though some header defines `max`/`remove`.
-                    continue;
-                }
-                let Some(define_ranges) = definitions.get(text) else {
-                    let expanded_here = invoked_macros.contains(&token.range.start_offset)
-                        || view
-                            .reading_offset_of(FileOffset::new(token.range.start_offset))
-                            .is_none();
-                    // **A predefined macro is a macro at its written token too.** These names expand in the
-                    // rendering, so the rendered walk cannot see them; reading them from the written token stream
-                    // (rather than searching the text) also keeps `__LINE__` in a comment from painting the
-                    // function name below it.
-                    let is_predefined = text.starts_with('_')
-                        && (the_standards_own_macro(text, &language).is_some()
-                            || a_macro_whose_value_depends_on_the_use(text)
-                            || self.predefined_macro(text, &view.path).is_some());
-                    if (included_macros.contains(text) && expanded_here) || is_predefined {
-                        let name = semantic::Name {
-                            range: token.range,
-                            kind: semantic::NameKind::Macro,
-                            declaration: false,
-                            modifiers: Vec::new(),
-                            provenance: semantic::Provenance::Macro,
-                        };
-                        at_offset.insert(token.range.start_offset, names.len());
-                        names.push(name);
-                    }
-                    continue;
-                };
-                let name = semantic::Name {
-                    range: token.range,
-                    kind: semantic::NameKind::Macro,
-                    declaration: define_ranges
-                        .iter()
-                        .any(|range| range.start_offset == token.range.start_offset),
-                    modifiers: Vec::new(),
-                    provenance: semantic::Provenance::Macro,
-                };
-                at_offset.insert(token.range.start_offset, names.len());
-                names.push(name);
-            }
-        }
-
-        // **And the symbol references in the file's documentation comments.** A comment is trivia, so the rendering
-        // has none of it and neither walk above sees one — the answer is read from the **written** text, in the file's
-        // own coordinates, and each target is resolved with the same query a jump and the hover use
-        // (`ProjectIndex::definition`), so the colour, the card and the jump cannot disagree about what a reference
-        // names.
-        //
-        // **Both spellings**, through one reader: a `[`Widget::grow`]` link and a `@see Widget::grow` command's
-        // argument. They were two features — and the second was not a feature at all, only an argument the completion
-        // mistook for a parameter name — until `crate::doc` made them one question.
-        //
-        // A target that resolves to nothing is **not** coloured, which is the same answer an identifier the analysis
-        // cannot place gets: a colour would say the name is known.
-        //
-        // Read here rather than in the server's token pass because this is the layer with the index in hand: a
-        // spelling in a comment has no tree position to resolve from, and the pass that draws tokens has no session.
-        {
-            let text: &str = view.written_text().unwrap_or(&view.source);
-            for target in doc::targets(text) {
-                if !doc::is_a_documentation_comment(text, target.range.start_offset) {
-                    continue;
-                }
-                let spelling = target.spelled_for_a_lookup();
-                let kind = self
-                    .definition_by_name(spelling, &view.path)
-                    .value()
-                    .and_then(|found| {
-                        self.store.index().definition_fact(&found).and_then(|fact| {
-                            semantic::kind_of_index(index::project::IndexedKind::of(&fact))
-                        })
-                    })
-                    // **A macro is a name too**, and the index holds no *declaration* for one: `[`MAX`]` names a
-                    // `#define`, which is a fact about text. The environment the file is compiled in is the same
-                    // question the classifier asks for a macro an `#include` brought in, so it is asked rather than
-                    // duplicated — and only for a target the index could not describe, which is what keeps a
-                    // reference to an ordinary declaration free.
-                    .or_else(|| {
-                        self.store
-                            .index()
-                            .macro_names_in_force(&view.path)
-                            .contains(spelling)
-                            .then_some(semantic::NameKind::Macro)
-                    });
-                let Some(kind) = kind else {
-                    continue;
-                };
-                names.push(semantic::Name {
-                    range: target.range,
-                    kind,
-                    declaration: false,
-                    modifiers: Vec::new(),
-                    provenance: semantic::Provenance::Found,
-                });
-            }
-        }
-
-        // **And the code inside a documentation comment's `@code` block**, which is an example rather than prose: its
-        // keywords are drawn as keywords and its identifiers resolved the way any other name is. The block is *text*
-        // — a comment produces no tokens, so the tree has nothing to say about it — and the lexer that reads it is the
-        // same one every other spelling in this project is read by.
-        {
-            let text: &str = view.written_text().unwrap_or(&view.source);
-            for block in doc::code_blocks(text) {
-                let body = &text[block.start_offset..block.end_offset()];
-                let (tokens, _) = lex(body, &LexerConfig::default());
-                for token in tokens {
-                    let Some(spelling) =
-                        body.get(token.range.start_offset..token.range.end_offset())
-                    else {
-                        continue;
-                    };
-                    let is_a_keyword = is_keyword(token.kind);
-                    if !is_a_keyword && token.kind != CppTokenKind::Identifier {
-                        continue;
-                    }
-                    let kind = if is_a_keyword {
-                        Some(semantic::NameKind::Keyword)
-                    } else {
-                        self.definition_by_name(spelling, &view.path)
-                            .value()
-                            .and_then(|found| {
-                                self.store.index().definition_fact(&found).and_then(|fact| {
-                                    semantic::kind_of_index(index::project::IndexedKind::of(&fact))
-                                })
-                            })
-                    };
-                    let Some(kind) = kind else {
-                        continue;
-                    };
-                    names.push(semantic::Name {
-                        range: SourceRange::new(
-                            block.start_offset + token.range.start_offset,
-                            token.range.length,
-                        ),
-                        kind,
-                        declaration: false,
-                        modifiers: Vec::new(),
-                        provenance: semantic::Provenance::Found,
-                    });
-                }
-            }
-        }
-
-        // **And re-sorted, because the crossing is not order-preserving.** The walk answers in the rendering's order,
-        // and a token a macro produced maps back to *where the macro was invoked* — which can be before a name that
-        // preceded it in the rendering. The consumer builds a **delta walk** (`SemanticTokens`, where every token is
-        // relative to the one before it), so an out-of-order list does not merely look odd: the deltas would be
-        // negative. Sorted here rather than by the caller, because this is where the order stopped being the
-        // rendering's.
-        names.sort_by_key(|name| (name.range.start_offset, name.range.end_offset()));
-
-        names
+    fn classified_project_language_impl(&self) -> cpp_parser::ProjectLanguage {
+        self.config.language()
     }
 
     /// **Every format string in this file, with what each part of it is** — see [`crate::format`].
@@ -514,4 +252,324 @@ pub fn selection_chain_of_view(view: &FileView, offset: FileOffset) -> Vec<Sourc
         }
     }
     chain
+}
+
+/// **The inputs `classified_names` needs from its caller** — implemented by `Session` (the old path) and by
+/// `CppSnapshot` (published inputs only).
+pub(crate) trait ClassificationContext {
+    fn type_index(&self) -> &dyn crate::index::project::TypeIndex;
+    fn classified_project_language(&self) -> cpp_parser::ProjectLanguage;
+    fn classified_file_language(&self, path: &Path) -> cpp_parser::features::LanguageConfig;
+    fn classified_definition_by_name(&self, name: &str, path: &Path) -> Known<ProjectDefinition>;
+    fn classified_predefined_macro(&self, name: &str, path: &Path) -> Option<String>;
+    fn classified_written_file(&self, path: &Path) -> Option<WrittenFile>;
+    fn classified_macro_names_in_force(&self, path: &Path) -> HashSet<String>;
+    fn classified_definition_fact(&self, definition: &ProjectDefinition) -> Option<DeclFact>;
+}
+
+pub(crate) fn classified_names_with<C: ClassificationContext + ?Sized>(
+    context: &C,
+    view: &FileView,
+) -> Vec<semantic::Name> {
+    use cpp_parser::CppTokenKind;
+    let mut names = semantic::classified_names_in_family(
+        context.type_index(),
+        view,
+        context.classified_project_language(),
+    );
+
+    // **The predefined macros, which no file declares.** `__LINE__`, `__FILE__`, `__DATE__`, `__TIME__`,
+    // `__cplusplus` and the compiler's own five hundred are defined by the *compiler*, so the walk above — which
+    // classifies a name by the declaration it resolves to — has nothing to say about them, and an editor drew
+    // `__LINE__` as "standard token type: Other" (reported, with the inspector's own reading). The two tables are
+    // this session's: the standard's own (a constant, per language) and the toolchain's `-dM` output.
+    //
+    // The tokens are the **rendering's**, like the walk's, and this runs before the placement loop for the same
+    // reason: a range still in rendering coordinates is what that loop translates.
+    let language = context.classified_file_language(&view.path);
+    let mut claimed: HashSet<usize> = names.iter().map(|name| name.range.start_offset).collect();
+    for token in view.tree.get_tokens() {
+        if token.kind != CppTokenKind::Identifier {
+            continue;
+        }
+        // A predefined macro is spelled with leading underscores on both sides; nothing else in the file needs the
+        // two table lookups below.
+        let Some(text) = view.get_token_text(token.range) else {
+            continue;
+        };
+        if !text.starts_with('_') {
+            continue;
+        }
+        let start = token.range.start_offset;
+        if claimed.contains(&start) {
+            continue;
+        }
+        // **Three sources, because no one of them holds them all**: the standard's constant macros
+        // (`__cplusplus`), the standard's position-dependent ones (`__LINE__`, which `-dM` never prints), and the
+        // toolchain's `-dM` table (`__GNUC__`). Reported from an editor: `__LINE__ << __FILE__ << __DATE__ <<
+        // __TIME__` was drawn as plain identifiers.
+        let is_predefined = the_standards_own_macro(text, &language).is_some()
+            || a_macro_whose_value_depends_on_the_use(text)
+            || context
+                .classified_predefined_macro(text, &view.path)
+                .is_some();
+        if !is_predefined {
+            continue;
+        }
+        claimed.insert(start);
+        names.push(semantic::Name {
+            range: token.range,
+            kind: semantic::NameKind::Macro,
+            declaration: false,
+            modifiers: Vec::new(),
+            provenance: semantic::Provenance::Macro,
+        });
+    }
+
+    // **The ranges are moved out of the rendering and into the file, and only ranges this file wrote survive.**
+    //
+    // The semantic-tokens consumer places every range over `file.text[range]`. Mapping a token of a macro body
+    // (or of an inlined header) through its **reported** position puts it over the invocation: the expansion of
+    // `TEST_CPP_LOG` contains `std`, and placing that token through the invocation's range painted the first
+    // three letters of `TEST_CPP_LOG` as a namespace. A range made of macro arguments still maps because the
+    // argument is written here; a body token has no position here and is dropped.
+    let mut placed = Vec::with_capacity(names.len());
+    for mut name in names {
+        let Some(range) = view.written_range_of(name.range) else {
+            continue;
+        };
+        name.range = range;
+        placed.push(name);
+    }
+    names = placed;
+
+    // **And the identifiers only the file's own text has.**
+    //
+    // The walk iterates `view.tree.get_tokens()` — the **rendering's** tokens — so a name the cook removed is not
+    // in it at all: an identifier in an untaken `#if` branch, or in the body of a function-like macro. Those are
+    // names the reader is looking at, and the module's own words are that this reads "the file's own bindings and
+    // macro directives". `a_macro_in_an_untaken_branch_is_still_a_macro` is the test that says so, and it answered
+    // `None` against `Some(Macro)`.
+    //
+    // A parse of the file's own text sees them, **in the file's coordinates already** — so nothing here is
+    // translated, and the two passes meet in one numbering. Deduplicated by where the name starts, with the
+    // rendering's answer winning: it is the one that carries the macro and binding facts.
+    //
+    // The guard is "the two readings differ", because a file the cook did not change needs no second pass — and
+    // the cost when they do differ is a second walk, which the `Classify` stage timer in
+    // `examples/semantic_probe.rs` measures.
+    // **Macro names from the written reading.** The rendered tree has neither the `#define` names nor an
+    // invocation the cook expanded; the written tokens have both. Macro names are a preprocessor fact, so this
+    // supplement belongs to the token/directive layer rather than to a second C++ parse.
+    if view.written_text().is_some()
+        && let Some(written) = context.classified_written_file(&view.path)
+    {
+        let definitions =
+            semantic::macro_names_in_written(&written.tokens.source, &written.tokens.tokens);
+        let included_macros = context.classified_macro_names_in_force(&view.path);
+        let invoked_macros: HashSet<usize> = view
+            .macro_invocations()
+            .map(|invocation| invocation.call_site.start_offset)
+            .collect();
+        let mut at_offset: HashMap<usize, usize> = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (name.range.start_offset, index))
+            .collect();
+        for token in written.tokens.tokens.iter() {
+            if token.kind != CppTokenKind::Identifier {
+                continue;
+            }
+            let Some(text) = written
+                .tokens
+                .source
+                .get(token.range.start_offset..token.range.end_offset())
+            else {
+                continue;
+            };
+            if at_offset.contains_key(&token.range.start_offset) {
+                // The rendered reading already classified this name. A macro name in force is only a
+                // preprocessor fact about the *spelling*, not proof that this occurrence expanded:
+                // `std::max` and `list.remove` are members even though some header defines `max`/`remove`.
+                continue;
+            }
+            let Some(define_ranges) = definitions.get(text) else {
+                let expanded_here = invoked_macros.contains(&token.range.start_offset)
+                    || view
+                        .reading_offset_of(FileOffset::new(token.range.start_offset))
+                        .is_none();
+                // **A predefined macro is a macro at its written token too.** These names expand in the
+                // rendering, so the rendered walk cannot see them; reading them from the written token stream
+                // (rather than searching the text) also keeps `__LINE__` in a comment from painting the
+                // function name below it.
+                let is_predefined = text.starts_with('_')
+                    && (the_standards_own_macro(text, &language).is_some()
+                        || a_macro_whose_value_depends_on_the_use(text)
+                        || context
+                            .classified_predefined_macro(text, &view.path)
+                            .is_some());
+                if (included_macros.contains(text) && expanded_here) || is_predefined {
+                    let name = semantic::Name {
+                        range: token.range,
+                        kind: semantic::NameKind::Macro,
+                        declaration: false,
+                        modifiers: Vec::new(),
+                        provenance: semantic::Provenance::Macro,
+                    };
+                    at_offset.insert(token.range.start_offset, names.len());
+                    names.push(name);
+                }
+                continue;
+            };
+            let name = semantic::Name {
+                range: token.range,
+                kind: semantic::NameKind::Macro,
+                declaration: define_ranges
+                    .iter()
+                    .any(|range| range.start_offset == token.range.start_offset),
+                modifiers: Vec::new(),
+                provenance: semantic::Provenance::Macro,
+            };
+            at_offset.insert(token.range.start_offset, names.len());
+            names.push(name);
+        }
+    }
+
+    // **And the symbol references in the file's documentation comments.** A comment is trivia, so the rendering
+    // has none of it and neither walk above sees one — the answer is read from the **written** text, in the file's
+    // own coordinates, and each target is resolved with the same query a jump and the hover use
+    // (`ProjectIndex::definition`), so the colour, the card and the jump cannot disagree about what a reference
+    // names.
+    //
+    // **Both spellings**, through one reader: a `[`Widget::grow`]` link and a `@see Widget::grow` command's
+    // argument. They were two features — and the second was not a feature at all, only an argument the completion
+    // mistook for a parameter name — until `crate::doc` made them one question.
+    //
+    // A target that resolves to nothing is **not** coloured, which is the same answer an identifier the analysis
+    // cannot place gets: a colour would say the name is known.
+    //
+    // Read here rather than in the server's token pass because this is the layer with the index in hand: a
+    // spelling in a comment has no tree position to resolve from, and the pass that draws tokens has no session.
+    {
+        let text: &str = view.written_text().unwrap_or(&view.source);
+        for target in doc::targets(text) {
+            if !doc::is_a_documentation_comment(text, target.range.start_offset) {
+                continue;
+            }
+            let spelling = target.spelled_for_a_lookup();
+            let kind = context
+                .classified_definition_by_name(spelling, &view.path)
+                .value()
+                .and_then(|found| {
+                    context.classified_definition_fact(&found).and_then(|fact| {
+                        semantic::kind_of_index(index::project::IndexedKind::of(&fact))
+                    })
+                })
+                // **A macro is a name too**, and the index holds no *declaration* for one: `[`MAX`]` names a
+                // `#define`, which is a fact about text. The environment the file is compiled in is the same
+                // question the classifier asks for a macro an `#include` brought in, so it is asked rather than
+                // duplicated — and only for a target the index could not describe, which is what keeps a
+                // reference to an ordinary declaration free.
+                .or_else(|| {
+                    context
+                        .classified_macro_names_in_force(&view.path)
+                        .contains(spelling)
+                        .then_some(semantic::NameKind::Macro)
+                });
+            let Some(kind) = kind else {
+                continue;
+            };
+            names.push(semantic::Name {
+                range: target.range,
+                kind,
+                declaration: false,
+                modifiers: Vec::new(),
+                provenance: semantic::Provenance::Found,
+            });
+        }
+    }
+
+    // **And the code inside a documentation comment's `@code` block**, which is an example rather than prose: its
+    // keywords are drawn as keywords and its identifiers resolved the way any other name is. The block is *text*
+    // — a comment produces no tokens, so the tree has nothing to say about it — and the lexer that reads it is the
+    // same one every other spelling in this project is read by.
+    {
+        let text: &str = view.written_text().unwrap_or(&view.source);
+        for block in doc::code_blocks(text) {
+            let body = &text[block.start_offset..block.end_offset()];
+            let (tokens, _) = lex(body, &LexerConfig::default());
+            for token in tokens {
+                let Some(spelling) = body.get(token.range.start_offset..token.range.end_offset())
+                else {
+                    continue;
+                };
+                let is_a_keyword = is_keyword(token.kind);
+                if !is_a_keyword && token.kind != CppTokenKind::Identifier {
+                    continue;
+                }
+                let kind = if is_a_keyword {
+                    Some(semantic::NameKind::Keyword)
+                } else {
+                    context
+                        .classified_definition_by_name(spelling, &view.path)
+                        .value()
+                        .and_then(|found| {
+                            context.classified_definition_fact(&found).and_then(|fact| {
+                                semantic::kind_of_index(index::project::IndexedKind::of(&fact))
+                            })
+                        })
+                };
+                let Some(kind) = kind else {
+                    continue;
+                };
+                names.push(semantic::Name {
+                    range: SourceRange::new(
+                        block.start_offset + token.range.start_offset,
+                        token.range.length,
+                    ),
+                    kind,
+                    declaration: false,
+                    modifiers: Vec::new(),
+                    provenance: semantic::Provenance::Found,
+                });
+            }
+        }
+    }
+
+    // **And re-sorted, because the crossing is not order-preserving.** The walk answers in the rendering's order,
+    // and a token a macro produced maps back to *where the macro was invoked* — which can be before a name that
+    // preceded it in the rendering. The consumer builds a **delta walk** (`SemanticTokens`, where every token is
+    // relative to the one before it), so an out-of-order list does not merely look odd: the deltas would be
+    // negative. Sorted here rather than by the caller, because this is where the order stopped being the
+    // rendering's.
+    names.sort_by_key(|name| (name.range.start_offset, name.range.end_offset()));
+
+    names
+}
+
+impl<F: FileProvider + Clone> ClassificationContext for Session<F> {
+    fn type_index(&self) -> &dyn crate::index::project::TypeIndex {
+        self.store.index()
+    }
+    fn classified_project_language(&self) -> cpp_parser::ProjectLanguage {
+        self.config.language()
+    }
+    fn classified_file_language(&self, path: &Path) -> cpp_parser::features::LanguageConfig {
+        self.config_for(path).language_for(path)
+    }
+    fn classified_definition_by_name(&self, name: &str, path: &Path) -> Known<ProjectDefinition> {
+        self.definition_by_name(name, path)
+    }
+    fn classified_predefined_macro(&self, name: &str, path: &Path) -> Option<String> {
+        self.predefined_macro(name, path)
+    }
+    fn classified_written_file(&self, path: &Path) -> Option<WrittenFile> {
+        self.written_file(path)
+    }
+    fn classified_macro_names_in_force(&self, path: &Path) -> HashSet<String> {
+        self.store.index().macro_names_in_force(path)
+    }
+    fn classified_definition_fact(&self, definition: &ProjectDefinition) -> Option<DeclFact> {
+        self.store.index().definition_fact(definition)
+    }
 }

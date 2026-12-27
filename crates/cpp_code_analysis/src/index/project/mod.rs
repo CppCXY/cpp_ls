@@ -694,8 +694,8 @@ pub use completions::*;
 
 mod type_of;
 
-pub(crate) use type_of::*;
 pub use type_of::TypeIndex;
+pub(crate) use type_of::*;
 
 mod ctad;
 

@@ -62,6 +62,7 @@ use crate::file::view::ParsedView;
 use crate::file::view::TokensOf;
 use crate::file::view::WrittenFile;
 use crate::index::params::ParameterFact;
+use crate::index::project::TypeIndex;
 use crate::index::project::{FactRef, VisibleDeclaration};
 use crate::index::types::ComputedType;
 use crate::preprocess::directive::SpannedDirective;
@@ -3926,22 +3927,24 @@ impl crate::index::project::TypeIndex for CppSnapshot {
         CppSnapshot::files_declaring(self, name, visible_from)
     }
     fn definition(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinition> {
-        CppSnapshot::definition(self, name, visible_from)
+        index::project::definition_with(self, name, visible_from)
     }
     fn type_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr> {
-        CppSnapshot::type_spelling_of(self, fact)
+        fact.type_of
+            .computed()
+            .map(|computed| smol_str::SmolStr::new(computed.to_string()))
     }
     fn definition_fact(&self, definition: &ProjectDefinition) -> Option<DeclFact> {
-        CppSnapshot::definition_fact(self, definition)
+        self.fact(definition.fact)
     }
     fn definitions(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinitions> {
-        CppSnapshot::definitions(self, name, visible_from)
+        index::project::definitions_with(self, name, visible_from)
     }
     fn computed_type_of(&self, fact: &DeclFact) -> Option<ComputedType> {
-        CppSnapshot::computed_type_of(self, fact)
+        fact.type_of.as_computed()
     }
     fn member_fact(&self, member: &ProjectMember) -> Option<DeclFact> {
-        CppSnapshot::member_fact(self, member)
+        self.fact(member.fact)
     }
     fn template_parameters_for(
         &self,
@@ -3949,13 +3952,15 @@ impl crate::index::project::TypeIndex for CppSnapshot {
         visible_from: &Path,
         arguments: &[String],
     ) -> Vec<String> {
-        CppSnapshot::template_parameters_for(self, class, visible_from, arguments)
+        self.snapshot_the_template_for(class, visible_from, arguments)
+            .map(|(parameters, _)| parameters)
+            .unwrap_or_default()
     }
     fn definition_path(&self, definition: &ProjectDefinition) -> Option<PathBuf> {
-        CppSnapshot::definition_path(self, definition)
+        self.path_of(definition.file)
     }
     fn parameter_type(&self, parameter: &ParameterFact) -> Option<ComputedType> {
-        CppSnapshot::parameter_type(self, parameter)
+        parameter.type_of.as_computed()
     }
     fn template_parameter_defaults_for(
         &self,
@@ -3963,7 +3968,9 @@ impl crate::index::project::TypeIndex for CppSnapshot {
         visible_from: &Path,
         arguments: &[String],
     ) -> Vec<String> {
-        CppSnapshot::template_parameter_defaults_for(self, class, visible_from, arguments)
+        self.snapshot_the_template_for(class, visible_from, arguments)
+            .map(|(_, defaults)| defaults)
+            .unwrap_or_default()
     }
     fn fact_ref_matching(&self, path: &Path, fact: &DeclFact) -> Option<FactRef> {
         CppSnapshot::fact_ref_matching(self, path, fact)
@@ -3972,19 +3979,97 @@ impl crate::index::project::TypeIndex for CppSnapshot {
         CppSnapshot::summary(self, path)
     }
     fn member_kind(&self, member: &ProjectMember) -> Option<DeclKind> {
-        CppSnapshot::member_kind(self, member)
+        Some(self.fact(member.fact)?.kind)
     }
     fn parameter_facts_of(&self, file: &Path, fact: &DeclFact) -> Arc<[ParameterFact]> {
-        CppSnapshot::parameter_facts_of(self, file, fact)
+        let key = index::project::normalize(file);
+        let summary = self.summary(Path::new(&key));
+        if fact.parameters.is_none() {
+            let Some(summary) = summary else {
+                return crate::index::params::no_parameters().clone();
+            };
+            return summary
+                .declarations
+                .iter()
+                .find(|candidate| {
+                    candidate.name == fact.name
+                        && candidate.name_range == fact.name_range
+                        && candidate.kind == fact.kind
+                })
+                .map_or_else(
+                    || crate::index::params::no_parameters().clone(),
+                    |candidate| summary.parameter_facts(candidate),
+                );
+        }
+        if let Some(readings) = self.cooked_state(key.clone()) {
+            for (_, reading) in readings.every() {
+                if reading.declarations.iter().any(|candidate| {
+                    candidate.name == fact.name
+                        && candidate.name_range == fact.name_range
+                        && candidate.kind == fact.kind
+                }) && let Some(parameters) = reading.parameters.shared(fact.parameters)
+                {
+                    return parameters;
+                }
+            }
+        }
+        let Some(summary) = summary else {
+            return crate::index::params::no_parameters().clone();
+        };
+        if summary
+            .declarations
+            .iter()
+            .any(|candidate| std::ptr::eq(candidate, fact))
+        {
+            return summary.parameter_facts(fact);
+        }
+        summary
+            .declarations
+            .iter()
+            .find(|candidate| {
+                candidate.name == fact.name && candidate.name_range == fact.name_range
+            })
+            .map_or_else(
+                || crate::index::params::no_parameters().clone(),
+                |candidate| summary.parameter_facts(candidate),
+            )
     }
     fn member_path(&self, member: &ProjectMember) -> Option<PathBuf> {
-        CppSnapshot::member_path(self, member)
+        self.path_of(member.fact.file)
     }
     fn member_display_fact(&self, member: &ProjectMember) -> Option<DeclFact> {
-        CppSnapshot::member_display_fact(self, member)
+        let fact = self.fact_of_ref(member.fact)?;
+        if member.substitution.is_none() {
+            return Some(fact);
+        }
+        let mut shown = fact;
+        shown.type_of = self
+            .member_computed_type(member)
+            .map_or(crate::DeclaredType::None, |computed| {
+                crate::DeclaredType::Computed(Arc::new(computed))
+            });
+        let returns = self.fact_of_ref(member.fact).and_then(|fact| {
+            let base = fact.returns.as_computed()?;
+            Some(match &member.substitution {
+                Some(substitution) => base.substituted_by_bindings(&substitution.bindings),
+                None => base,
+            })
+        });
+        shown.returns = returns.map_or(crate::DeclaredType::None, |computed| {
+            crate::DeclaredType::Computed(Arc::new(computed))
+        });
+        if let Some(parameters) = self.member_parameter_list(member) {
+            shown.detail_mut().parameter_list = Some(parameters.into());
+        }
+        Some(shown)
     }
     fn member_computed_type(&self, member: &ProjectMember) -> Option<ComputedType> {
-        CppSnapshot::member_computed_type(self, member)
+        let fact = self.fact_of_ref(member.fact)?;
+        let base = fact.type_of.as_computed()?;
+        Some(match &member.substitution {
+            Some(substitution) => base.substituted_by_bindings(&substitution.bindings),
+            None => base,
+        })
     }
     fn intern_a_view_fact(
         &self,
@@ -3992,17 +4077,35 @@ impl crate::index::project::TypeIndex for CppSnapshot {
         fact: DeclFact,
         parameters: Box<[ParameterFact]>,
     ) -> FactRef {
-        CppSnapshot::intern_a_view_fact(self, path, fact, parameters)
+        let _ = parameters;
+        if let Some(reference) = self.fact_ref_matching(path, &fact) {
+            return reference;
+        }
+        let file = self
+            .file_id_of_path(path)
+            .unwrap_or_else(|| FileId::new(u32::MAX - 1));
+        index::project::FactRef {
+            file,
+            reading: index::project::FactRef::SYNTHETIC_READING,
+            fact: index::project::DeclFactId::from_index(0),
+        }
     }
     fn declarations_in_reachable(
         &self,
         scope: &str,
         visible_from: &Path,
     ) -> Vec<VisibleDeclaration> {
-        CppSnapshot::declarations_in_reachable(self, scope, visible_from)
+        index::project::visible_declarations_with(
+            self,
+            visible_from,
+            &|fact: &DeclFact| fact.scope.as_deref() == Some(scope),
+            usize::MAX,
+            index::project::Narrow::Scoped(scope),
+            true,
+        )
     }
     fn fact(&self, reference: FactRef) -> Option<DeclFact> {
-        CppSnapshot::fact(self, reference)
+        self.fact_of_ref(reference)
     }
     fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(DeclFact, PathBuf)> {
         CppSnapshot::definition_parts(self, definition).map(|(file, fact)| (fact, file))
@@ -4011,19 +4114,33 @@ impl crate::index::project::TypeIndex for CppSnapshot {
         CppSnapshot::member_type_spelling(self, member)
     }
     fn scope_names_a_class(&self, scope: &str, visible_from: &Path) -> bool {
-        CppSnapshot::scope_names_a_class(self, scope, visible_from)
+        index::project::scope_names_a_class_with(self, scope, visible_from)
     }
     fn returns_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr> {
         CppSnapshot::returns_spelling_of(self, fact).map(Into::into)
     }
     fn computed_returns_of(&self, fact: &DeclFact) -> Option<ComputedType> {
-        CppSnapshot::computed_returns_of(self, fact)
+        fact.returns.as_computed()
     }
     fn parameter_types_of(&self, file: &Path, fact: &DeclFact) -> Vec<ComputedType> {
-        CppSnapshot::parameter_types_of(self, file, fact)
+        self.parameter_facts_of(file, fact)
+            .iter()
+            .filter_map(|parameter| parameter.type_of.as_computed())
+            .collect()
     }
     fn template_parameters_of(&self, class: &str, visible_from: &Path) -> Vec<String> {
-        CppSnapshot::template_parameters_of(self, class, visible_from)
+        let bare = class.strip_prefix("::").unwrap_or(class);
+        let last = bare.rsplit("::").next().unwrap_or(bare);
+        let mut candidates = self.files_declaring(class, visible_from);
+        if candidates.is_empty() {
+            candidates = self.files_declaring(last, visible_from);
+        }
+        candidates
+            .iter()
+            .map(|found| found.fact.parameters())
+            .find(|parameters| !parameters.is_empty())
+            .map(|parameters| parameters.iter().map(ToString::to_string).collect())
+            .unwrap_or_default()
     }
     fn definitions_in_scope(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinitions> {
         CppSnapshot::definitions_in_scope(self, name, visible_from).unwrap_or(Known::Unknown(
@@ -4034,13 +4151,18 @@ impl crate::index::project::TypeIndex for CppSnapshot {
         CppSnapshot::every_fact_named(self, name).unwrap_or_default()
     }
     fn member_parameter_list(&self, member: &ProjectMember) -> Option<String> {
-        CppSnapshot::member_parameter_list(self, member)
+        let fact = self.fact_of_ref(member.fact)?;
+        let written = fact.parameter_list()?.to_string();
+        Some(match &member.substitution {
+            Some(substitution) => substitution.applied_to_spelling(&written, &fact),
+            None => written,
+        })
     }
     fn member_returns_spelling(&self, member: &ProjectMember) -> Option<String> {
         CppSnapshot::member_returns_spelling(self, member)
     }
     fn member_modifiers(&self, member: &ProjectMember) -> Option<DeclModifiers> {
-        CppSnapshot::member_modifiers(self, member)
+        Some(self.fact(member.fact)?.modifiers)
     }
     fn macro_definition(
         &self,
@@ -4053,18 +4175,130 @@ impl crate::index::project::TypeIndex for CppSnapshot {
         ))
     }
     fn path_of(&self, file: FileId) -> Option<PathBuf> {
-        CppSnapshot::path_of(self, file)
+        let identity = crate::db::workspace_identity(self.db(), self.workspace_identity_input()?);
+        if let Some(key) = identity.by_id.get(&file) {
+            return Some(match self.summary(Path::new(key)) {
+                Some(summary) => summary.path.clone(),
+                None => PathBuf::from(key),
+            });
+        }
+        let key = identity
+            .order
+            .get(&index::project::fallback_sequence(file)?)?;
+        match self.summary(Path::new(key)) {
+            Some(summary) => Some(summary.path.clone()),
+            None => Some(PathBuf::from(key)),
+        }
     }
     fn compiler_builtin(
         &self,
         name: &str,
         argument_count: Option<usize>,
     ) -> Option<&'static index::builtins::BuiltinFunction> {
-        CppSnapshot::compiler_builtin(self, name, argument_count)
+        let _ = (name, argument_count);
+        None
     }
     fn kind_of(&self, name: &str, visible_from: &Path) -> Known<index::project::IndexedKind> {
         CppSnapshot::kind_of(self, name, visible_from).unwrap_or(Known::Unknown(
             crate::UnknownReason::NotDeclaredHere(Box::from(name.to_string())),
         ))
+    }
+}
+
+impl CppSnapshot {
+    /// **The semantic name classification over snapshot inputs.** Same implementation as the Session path
+    /// (`classified_names_with`) with this snapshot as the `ClassificationContext`: type answers through its
+    /// TypeIndex impl, per-file language/predefined macros/macro names from the published semantic inputs.
+    pub fn classified_names(&self, view: &FileView) -> Vec<crate::semantic::Name> {
+        crate::session::classified_names_with(self, view)
+    }
+}
+
+impl crate::session::ClassificationContext for CppSnapshot {
+    fn type_index(&self) -> &dyn crate::index::project::TypeIndex {
+        self
+    }
+    fn classified_project_language(&self) -> cpp_parser::ProjectLanguage {
+        self.project_language()
+    }
+    fn classified_file_language(&self, path: &Path) -> cpp_parser::features::LanguageConfig {
+        self.language_config_for(path).unwrap_or_default()
+    }
+    fn classified_definition_by_name(&self, name: &str, path: &Path) -> Known<ProjectDefinition> {
+        self.definition_by_name(name, path)
+            .unwrap_or(Known::Unknown(crate::UnknownReason::NotDeclaredHere(
+                Box::from(name.to_string()),
+            )))
+    }
+    fn classified_predefined_macro(&self, name: &str, path: &Path) -> Option<String> {
+        CppSnapshot::predefined_macro(self, name, path)
+    }
+    fn classified_written_file(&self, path: &Path) -> Option<WrittenFile> {
+        self.file_id_for_path(path)
+            .and_then(|id| self.written_file(id))
+    }
+    fn classified_macro_names_in_force(&self, path: &Path) -> HashSet<String> {
+        self.macro_names_in_force(path)
+            .map(|names| (*names).clone())
+            .unwrap_or_default()
+    }
+    fn classified_definition_fact(&self, definition: &ProjectDefinition) -> Option<DeclFact> {
+        self.definition_fact(definition)
+    }
+}
+
+impl CppSnapshot {
+    fn snapshot_the_template_for(
+        &self,
+        class: &str,
+        visible_from: &Path,
+        arguments: &[String],
+    ) -> Option<(Vec<String>, Vec<String>)> {
+        let bare = class.strip_prefix("::").unwrap_or(class);
+        let last = bare.rsplit("::").next().unwrap_or(bare);
+        let mut candidates = self.files_declaring(class, visible_from);
+        if candidates.is_empty() {
+            candidates = self.files_declaring(last, visible_from);
+        }
+        let of_the_same_arity = |found: &&VisibleDeclaration| {
+            let pattern = found.fact.pattern().unwrap_or_default();
+            let slots = index::project::arguments_in_a_spelling(pattern).unwrap_or_default();
+            slots.len() == arguments.len()
+                && index::project::lists_usable_parameter_names(found.fact.parameters())
+        };
+        candidates
+            .iter()
+            .filter(of_the_same_arity)
+            .find(|found| {
+                index::project::a_pattern_matches(
+                    found.fact.pattern(),
+                    found.fact.parameters(),
+                    Some(arguments),
+                )
+            })
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .filter(|found| {
+                        index::project::lists_usable_parameter_names(found.fact.parameters())
+                    })
+                    .max_by_key(|found| found.fact.parameters().len())
+            })
+            .map(|found| {
+                (
+                    found
+                        .fact
+                        .parameters()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                    found
+                        .fact
+                        .parameter_defaults()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                )
+            })
     }
 }
