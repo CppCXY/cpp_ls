@@ -510,7 +510,7 @@ fn names_only_implementation_machinery(label: &str) -> bool {
 /// problem, not the library. A std header is a header, and its facts are as readable as any other file's.
 fn member_call_parameter_shapes(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     view: &FileView,
     call: &CppSyntaxNode,
 ) -> Option<Vec<ParameterShape>> {
@@ -566,7 +566,7 @@ type ParameterShape = Option<(String, Option<String>)>;
 /// name and the type it was declared with. Read from the **fact** ([`ParameterFact::type_of`]) because the class is
 /// usually in a header and the hint must not wait for that header's rendering.
 fn shapes_of_facts(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     facts: &[index::params::ParameterFact],
 ) -> Vec<ParameterShape> {
     facts
@@ -624,7 +624,7 @@ fn a_call_the_reader_wrote(view: &FileView, call: &CppSyntaxNode) -> bool {
 /// being edited already in hand so that a same-file call costs nothing. Each declaring file is parsed **once per
 /// request** however many calls reach it, which is the whole reason for the map below.
 pub fn parameter_hints<F>(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     view: &FileView,
     syntax: &SyntaxAnalysis,
     range: SourceRange,
@@ -771,7 +771,7 @@ where
 /// Only the Ascend C caller invokes this (CUDA's `<<<grid, block, shared, stream>>>` names differ). The three
 /// configuration hints carry no invented type.
 pub fn ascend_launch_hints<F>(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     view: &FileView,
     syntax: &SyntaxAnalysis,
     range: SourceRange,
@@ -874,7 +874,7 @@ where
 /// `views::filter(pred)` — which really goes through the adaptor-closure base's pack — must keep its silence rather
 /// than label the predicate `__r`.
 fn callable_object_parameter_shapes(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     view: &FileView,
     call: &CppSyntaxNode,
     passed: usize,
@@ -988,7 +988,7 @@ fn a_lambdas_parameter_shapes(
 /// `None` for a class that writes no constructor at all — aggregate initialization names no parameters, and a field's
 /// name is not one.
 fn constructor_parameter_shapes(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     view: &FileView,
     written: &str,
     passed: usize,
@@ -1315,7 +1315,7 @@ where
 /// specifier (`W w{…}`). The constructor is chosen by the element count — the same rule a parenthesised construction
 /// uses — and a class that declares none (an aggregate) gets no hint: a field's name is not a parameter.
 pub fn braced_parameter_hints(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     view: &FileView,
     syntax: &SyntaxAnalysis,
     range: SourceRange,
@@ -1429,7 +1429,7 @@ pub fn braced_parameter_hints(
 /// as the declared type's first field.
 fn the_initializer_target(
     node: &CppSyntaxNode,
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     view: &FileView,
 ) -> Option<ComputedType> {
     let parent = node.parent()?;
@@ -1553,7 +1553,7 @@ fn the_array_element(target: &ComputedType) -> Option<ComputedType> {
 fn apply_designators(
     mut target: ComputedType,
     designator: &str,
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     view: &FileView,
 ) -> Option<ComputedType> {
     let mut rest = designator.trim();
