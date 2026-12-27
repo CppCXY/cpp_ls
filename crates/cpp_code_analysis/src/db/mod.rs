@@ -857,13 +857,24 @@ impl CppSnapshot {
         view: &FileView,
         offset: file::coordinates::ReadingOffset,
     ) -> Option<Known<ExpressionType>> {
+        let memo = index::project::TypeMemo::sharing(view.shapes());
+        Some(self.type_at_with(&memo, view, offset))
+    }
+
+    /// [`CppSnapshot::type_at`] with a request-shared [`index::project::TypeMemo`], the same shape
+    /// `Session::type_at_with` has. Inlay hints share one memo over many expressions of a view.
+    pub fn type_at_with(
+        &self,
+        memo: &index::project::TypeMemo,
+        view: &FileView,
+        offset: file::coordinates::ReadingOffset,
+    ) -> Known<ExpressionType> {
         let Some(expression) = sema::resolve::expression_at(&view.root, offset.get()) else {
-            return Some(Known::No);
+            return Known::No;
         };
         let written = expression.text().to_string().trim().to_string();
-        let memo = index::project::TypeMemo::sharing(view.shapes());
-        let answer = match index::project::type_of_expression_memoed(
-            &memo,
+        match index::project::type_of_expression_memoed(
+            memo,
             memo.shapes(),
             self,
             &mut |path| self.view(path),
@@ -881,8 +892,7 @@ impl CppSnapshot {
             }),
             Known::Unknown(reason) => Known::Unknown(reason),
             Known::No => Known::No,
-        };
-        Some(answer)
+        }
     }
 
     pub fn header_at(
