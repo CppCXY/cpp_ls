@@ -166,6 +166,9 @@ pub async fn on_hover(
             {
                 return Some(markdown(card));
             }
+            if let Some(card) = module_import_hover_in_snapshot(&snapshot, &view, reading) {
+                return Some(card);
+            }
             // **A directive keyword's own hover** (`#ifdef`, `#define`, …) is a text fact: the written directive
             // list plus the word under the cursor, no Session. Macro names inside the directive still need the
             // macro environment and fall through to the Session path.
@@ -2274,6 +2277,42 @@ pub(crate) fn markdown(value: String) -> Hover {
 /// A module name is not a C++ declaration: `import math;` names the interface unit `math.cppm`, not a namespace or
 /// a type. The hover query above therefore finds nothing, and without this an editor showed no popup at all on
 /// every `import` line — the one place a reader expects to see where the module comes from.
+/// The module-import hover over snapshot inputs: the module interfaces map is published, and the imports of a
+/// rendering come from the shared pure scanner (`module_imports_from_snapshot`) rather than from the module
+/// scanner state a Session owns.
+fn module_import_hover_in_snapshot(
+    snapshot: &cpp_code_analysis::db::CppSnapshot,
+    view: &FileView,
+    offset: file::coordinates::ReadingOffset,
+) -> Option<Hover> {
+    let at = offset.get();
+    let token = token_at(&view.root, at)?;
+    if !token
+        .parent_ancestors()
+        .any(|node| CppSyntaxKind::from(node.kind()) == CppSyntaxKind::ImportDecl)
+    {
+        return None;
+    }
+    let declared = snapshot
+        .summary(&view.path)
+        .and_then(|summary| summary.modules.module.clone());
+    let interfaces = snapshot.module_interfaces();
+    let (imports, _unresolved) = cpp_code_analysis::session::module_imports_from_snapshot(
+        view,
+        declared.as_deref(),
+        &interfaces,
+    );
+    let import = imports
+        .into_iter()
+        .find(|import| import.range.start_offset <= at && at <= import.range.end_offset())?;
+    let mut card = format!("`{}` — an imported module", import.name);
+    match &import.resolved {
+        Some(path) => card.push_str(&format!("\n\nInterface unit: `{}`", path.display())),
+        None => card.push_str("\n\nNo interface unit was found for this module."),
+    }
+    Some(markdown(card))
+}
+
 fn module_import_hover<F: FileProvider + Clone>(
     session: &Session<F>,
     view: &FileView,
