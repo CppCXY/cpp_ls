@@ -3986,4 +3986,9 @@ impl crate::index::project::TypeIndex for CppSnapshot {
     ) -> Option<&'static index::builtins::BuiltinFunction> {
         CppSnapshot::compiler_builtin(self, name, argument_count)
     }
+    fn kind_of(&self, name: &str, visible_from: &Path) -> Known<index::project::IndexedKind> {
+        CppSnapshot::kind_of(self, name, visible_from).unwrap_or(Known::Unknown(
+            crate::UnknownReason::NotDeclaredHere(Box::from(name.to_string())),
+        ))
+    }
 }

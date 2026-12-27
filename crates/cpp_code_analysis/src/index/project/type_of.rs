@@ -325,6 +325,7 @@ pub trait TypeIndex {
         name: &str,
         argument_count: Option<usize>,
     ) -> Option<&'static index::builtins::BuiltinFunction>;
+    fn kind_of(&self, name: &str, visible_from: &Path) -> Known<IndexedKind>;
 }
 
 impl TypeIndex for ProjectIndex {
@@ -466,6 +467,9 @@ impl TypeIndex for ProjectIndex {
         argument_count: Option<usize>,
     ) -> Option<&'static index::builtins::BuiltinFunction> {
         ProjectIndex::compiler_builtin(self, name, argument_count)
+    }
+    fn kind_of(&self, name: &str, visible_from: &Path) -> Known<IndexedKind> {
+        ProjectIndex::kind_of(self, name, visible_from)
     }
 }
 

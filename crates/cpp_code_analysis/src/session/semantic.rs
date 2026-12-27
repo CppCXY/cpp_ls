@@ -249,7 +249,10 @@ pub enum NameModifier {
 /// another costume. Such a name reaches step 4, where the question is the bare name the file wrote — and where an
 /// answer that several unrelated declarations share comes back `Ambiguous` and gets **no** colour, which is this
 /// layer's way of refusing to guess.
-pub fn classified_names(index: &ProjectIndex, view: &FileView) -> Vec<Name> {
+pub fn classified_names(
+    index: &dyn crate::index::project::TypeIndex,
+    view: &FileView,
+) -> Vec<Name> {
     classified_names_in_family(index, view, ProjectLanguage::Cpp)
 }
 
@@ -257,7 +260,7 @@ pub fn classified_names(index: &ProjectIndex, view: &FileView) -> Vec<Name> {
 /// spellings to `ccec`; the family is what lets the colouring say so. CUDA's vocabulary is added by the server's
 /// own predefined-macro table rather than here, because its words are macros/declarations in the toolkit headers.
 pub fn classified_names_in_family(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     view: &FileView,
     family: ProjectLanguage,
 ) -> Vec<Name> {
@@ -816,7 +819,7 @@ fn modifiers_of(
 /// that does it — the same one a jump to a member's declaration uses, so a member that can be jumped to is a member
 /// that is coloured — and its answer carries the declaration's kind, which is what a colour is chosen from.
 fn member_kinds(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     view: &FileView,
     memo: &index::project::TypeMemo,
     shapes: &sema::declarations::ShapeTable,
@@ -1072,7 +1075,11 @@ fn spell(global: bool, written: &str) -> String {
 ///
 /// The chain is bounded because a typedef of a typedef is legal and a cycle is not: four steps is past any spelling a
 /// project writes, and a spelling that returns to itself is refused rather than followed again.
-fn denotes_a_function_pointer(index: &ProjectIndex, declaring: &Path, written: &str) -> bool {
+fn denotes_a_function_pointer(
+    index: &dyn crate::index::project::TypeIndex,
+    declaring: &Path,
+    written: &str,
+) -> bool {
     let mut spelling = written.trim().to_string();
     for _ in 0..4 {
         // **The structured type is the answer.** A pointer to a function is `Pointer(Function(…))` — the canonical
@@ -1107,7 +1114,7 @@ fn denotes_a_function_pointer(index: &ProjectIndex, declaring: &Path, written: &
 
 /// What a binding is, or `None` for a name a highlighter should not claim anything about.
 fn kind_of_binding(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     binding: &Binding,
     view: &FileView,
     is_a_parameter: bool,
@@ -1211,7 +1218,7 @@ fn kind_of_binding(
 /// index: the qualified spelling (`nlohmann::json`) is the one the index can answer without the ambiguity a bare
 /// name has across every namespace in the project.
 fn kind_of_using_declaration(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     binding: &Binding,
     view: &FileView,
 ) -> Option<NameKind> {
