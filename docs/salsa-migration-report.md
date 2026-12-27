@@ -22,6 +22,10 @@
 - `467d26ba` / `6a3becfc` / `ff4c02cf` / `3ad47db4` / `6f4500c8` / `47880ad8`：hover 的 snapshot-first 分支，覆盖
   include 目标、属性、模块声明名、模板参数、module import、预处理指令关键字、Doxygen 命令（纯 view/快照输入的那些，
   其余 hover 仍走 snapshot_query Session fallback）。
+- `adc1e031`：inlay_hint 的配置关闭（或所有类别 off）由 snapshot 的 ConfigReport 直接回答空列表，不取 Session 锁；
+  启用的主体路径仍走 snapshot_query。
+- `888faa47`：hover 的 snapshot 分支遇到 Salsa Cancelled（后台 input write）落回 Session 路径，不再把并发写
+  变成 hover 的 ContentModified。
 
 **仍待办**（详见 docs/salsa-migration-audit.md）：首次 WorkspaceIdentity 注册的 O(N²) 发布模型；W6 其余 host-lock
 读方法；W7 的 13 处 snapshot_query（hover/completion/inlay_hint/semantic_token/code_action/diagnostics/
