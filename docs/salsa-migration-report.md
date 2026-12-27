@@ -50,6 +50,7 @@ snapshot-native 语义查询层（CppSnapshot::type_at、classified_names 等）
 - `2fb0e824`：新增 `TypeIndex`（38 个只读查询方法，含 `kind_of`），`ProjectIndex` 一一委托；类型推断 helper 全链路改 `&dyn TypeIndex`。
 - `d08e2d0e`：`CppSnapshot` 实现 `TypeIndex`；`CppSnapshot::type_at` 改调完整 `type_of_expression_memoed`（TypeMemo::sharing(view.shapes())，declaring 走 snapshot.view）。
 - `1c50cfcc`：`semantic::classified_names_in_family` / `member_kinds` 等改吃 `&dyn TypeIndex`（semantic_token 迁移第一步，predefined-macro 尾部仍待接 snapshot 输入）。
+- `3d347073`：session/inlay.rs 的 9 个 helper 改吃 `&dyn TypeIndex`（inlay hint 的底层可跑 snapshot；Session 包装仍未移植）。
 
 此前 `type_at` 的手写局部子集（commit `15312bf4`…`055b2b62`）已被完整引擎取代。
 
