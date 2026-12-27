@@ -1233,7 +1233,7 @@ impl AnalysisState {
             host.publish_project_paths(project_paths);
             host.publish_project_config(project_config);
             host.publish_header_context_overrides(header_context_overrides);
-            host.publish_semantic_inputs(languages, predefined_macros);
+            host.publish_semantic_inputs(languages, session.config().language(), predefined_macros);
             host.reset_workspace_file_ids();
             *slot = Some(session);
         })

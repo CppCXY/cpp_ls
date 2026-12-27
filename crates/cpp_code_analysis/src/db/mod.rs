@@ -146,6 +146,7 @@ pub struct CppSnapshot {
     project_config: Arc<crate::ConfigReport>,
     /// Per-file language config and toolchain predefined macros, published for snapshot semantic classification.
     language_by_path: Arc<HashMap<String, cpp_parser::features::LanguageConfig>>,
+    project_language: cpp_parser::ProjectLanguage,
     predefined_macros: Arc<HashMap<String, String>>,
     /// Per-header context choices, keyed by normalized header path.
     header_context_overrides: Arc<HashMap<String, PathBuf>>,
@@ -267,6 +268,25 @@ impl CppSnapshot {
             return Some(String::new());
         }
         self.predefined_macros.get(name).cloned()
+    }
+
+    pub fn project_language(&self) -> cpp_parser::ProjectLanguage {
+        self.project_language
+    }
+
+    /// **The macro names in force where a file is read** — the snapshot counterpart of
+    /// `ProjectIndex::macro_names_in_force`.
+    pub fn macro_names_in_force(&self, path: &Path) -> Option<Arc<HashSet<String>>> {
+        let workspace = self.workspace_file_map_input()?;
+        let root = PathKey::new(self.db(), index::project::normalize(path));
+        Some(workspace_macro_names_in_force(
+            self.db(),
+            workspace,
+            self.root_macros?,
+            self.default_macros?,
+            self.module_interface_overrides?,
+            root,
+        ))
     }
 
     pub fn pending(&self) -> usize {
@@ -1530,6 +1550,7 @@ pub struct CppDatabaseHost {
     project_config: Arc<crate::ConfigReport>,
     /// Per-file language config and toolchain predefined macros, published for snapshot semantic classification.
     language_by_path: Arc<HashMap<String, cpp_parser::features::LanguageConfig>>,
+    project_language: cpp_parser::ProjectLanguage,
     predefined_macros: Arc<HashMap<String, String>>,
     /// Per-header context choices, keyed by normalized header path.
     header_context_overrides: Arc<HashMap<String, PathBuf>>,
@@ -1589,6 +1610,7 @@ impl Default for CppDatabaseHost {
             project_paths: Arc::new(HashMap::new()),
             project_config: Arc::new(crate::ConfigReport::none()),
             language_by_path: Arc::new(HashMap::new()),
+            project_language: cpp_parser::ProjectLanguage::Cpp,
             predefined_macros: Arc::new(HashMap::new()),
             header_context_overrides: Arc::new(HashMap::new()),
         }
@@ -1629,6 +1651,7 @@ impl CppDatabaseHost {
             project_paths: Arc::clone(&self.project_paths),
             project_config: Arc::clone(&self.project_config),
             language_by_path: Arc::clone(&self.language_by_path),
+            project_language: self.project_language,
             predefined_macros: Arc::clone(&self.predefined_macros),
             header_context_overrides: Arc::clone(&self.header_context_overrides),
             snapshot_files_cache: std::sync::OnceLock::new(),
@@ -1910,9 +1933,11 @@ impl CppDatabaseHost {
     pub fn publish_semantic_inputs(
         &mut self,
         languages: Arc<HashMap<String, cpp_parser::features::LanguageConfig>>,
+        project_language: cpp_parser::ProjectLanguage,
         predefined_macros: Arc<HashMap<String, String>>,
     ) {
         self.language_by_path = languages;
+        self.project_language = project_language;
         self.predefined_macros = predefined_macros;
     }
 
