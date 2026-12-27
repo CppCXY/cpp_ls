@@ -853,6 +853,24 @@ impl CppSnapshot {
         let Some(expression) = sema::resolve::expression_at(&view.root, offset.get()) else {
             return Some(Known::No);
         };
+        // **`this` is a keyword value, not a declaration lookup**: its type is a pointer to the class of the
+        // enclosing definition. The scope-tree half of that rule is pure, like the engine's own `this` arm.
+        if expression.text().to_string().trim() == "this" {
+            let at = usize::from(expression.text_range().start());
+            if let Some(class) = index::project::class_of_the_enclosing_definition(&view.scopes, at)
+            {
+                let computed = index::types::ComputedType::named(class, Vec::new());
+                return Some(Known::Yes(ExpressionType {
+                    expression: "this".to_string(),
+                    type_of: computed.to_string(),
+                    type_value: Some(computed),
+                    file: view.path.clone(),
+                }));
+            }
+            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
+                Box::from("this"),
+            )));
+        }
         if cpp_parser::CppSyntaxKind::from(expression.kind())
             != cpp_parser::CppSyntaxKind::IdentifierExpr
         {
