@@ -83,7 +83,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::RegisterCapabilities;
 use crate::context::{
-    ReadPurpose, Readiness, RequestOutcome, ServerContextSnapshot, snapshot_query,
+    ReadPurpose, Readiness, RequestOutcome, ServerContextSnapshot, snapshot_database_query,
+    snapshot_query,
 };
 use crate::util::{file_offset_at_position_in_written, uri_to_file_path};
 
@@ -136,6 +137,29 @@ pub async fn on_hover(
                 path.display()
             );
         }
+    }
+
+    // **A hover on an `#include` target is a summary question, not a type-inference one.** Answer it from the
+    // published snapshot before asking for the Session read lock; every other hover still goes down the old path
+    // below. This is the first snapshot-native branch of hover, not a replacement for the rest of it.
+    let include_uri = uri.clone();
+    let include_answer =
+        snapshot_database_query(context.analysis(), cancel_token.clone(), move |snapshot| {
+            let path = uri_to_file_path(&include_uri)?;
+            let view = snapshot.view(&path)?;
+            let id = snapshot.file_id_for_path(&path)?;
+            let written = snapshot.written_file(id)?;
+            let in_the_file = file_offset_at_position_in_written(&written.tokens, position)?;
+            let Known::Yes(header) = snapshot.header_at(&view, in_the_file)? else {
+                return None;
+            };
+            Some(markdown(header_markdown(&header)))
+        })
+        .await;
+    match include_answer {
+        RequestOutcome::Ready(hover) => return RequestOutcome::Ready(hover),
+        RequestOutcome::Cancelled(source) => return RequestOutcome::Cancelled(source),
+        RequestOutcome::Missing | RequestOutcome::Failed { .. } => {}
     }
 
     snapshot_query(context.analysis(), cancel_token, move |session| {
