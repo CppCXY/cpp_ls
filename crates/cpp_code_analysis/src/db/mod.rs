@@ -853,6 +853,24 @@ impl CppSnapshot {
         let Some(expression) = sema::resolve::expression_at(&view.root, offset.get()) else {
             return Some(Known::No);
         };
+        // **`new T` is a pointer to what it allocates** (the engine's NewExpr arm is a pure syntax read).
+        if cpp_parser::CppSyntaxKind::from(expression.kind()) == cpp_parser::CppSyntaxKind::NewExpr
+        {
+            if let Some(allocated) = index::project::new_expression_allocates(&expression) {
+                let computed = index::types::ComputedType::Pointer(std::sync::Arc::new(
+                    sema::types::parse_type_spelling(&allocated),
+                ));
+                return Some(Known::Yes(ExpressionType {
+                    expression: expression.text().to_string().trim().to_string(),
+                    type_of: computed.to_string(),
+                    type_value: Some(computed),
+                    file: view.path.clone(),
+                }));
+            }
+            return Some(Known::Unknown(crate::UnknownReason::UnknownType(
+                Box::from(expression.text().to_string().trim().to_string()),
+            )));
+        }
         // **`this` is a keyword value, not a declaration lookup**: its type is a pointer to the class of the
         // enclosing definition. The scope-tree half of that rule is pure, like the engine's own `this` arm.
         if expression.text().to_string().trim() == "this" {
