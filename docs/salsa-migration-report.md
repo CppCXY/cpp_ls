@@ -35,6 +35,7 @@
 - `45412f53`：type_at 覆盖 `this`（scope tree 的 enclosing class → ComputedType::named）；其余表达式仍 Unknown。
 - `5923dc6f`：type_at 覆盖 `sizeof`/`alignof`（size_t）；`64f2e5a3`：type_at 支持括号表达式递归内层。
 - `34d458d6`：type_at 覆盖一元 `&`（Pointer / Function decay）与简单 Pointer 的 `*`（类 operator*/iterator 仍 Unknown）。
+- `50bf0ff6`：type_at 覆盖 cast；`4ffad7f4`：type_at 覆盖 ternary（两支类型相同或 the_widest_of）。
 - `128c8c61`：WorkspaceIdentity 改用 writer-side 工作 maps，`snapshot()` 时一次发布；summary 插入/forget 不再为取
   order/FileId 触发 identity snapshot。4000 首次注册 + 一次 snapshot 从 ~614ms 降到 ~1.6ms。
 
