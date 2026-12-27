@@ -19,6 +19,9 @@
 - `8f73d18a`：CookedFile、Readings、MacroCandidate、analysis MacroEnvironment 与 cpp_parser::MacroEnvironment 补 Eq；
   cooked_reading / cooked_readings_state / workspace_macro_environment / macro_environment 去 no_eq。现在
   **39/40** tracked query 参与 backdating，仅 parsed_rendering（CppSyntaxTree 无 Eq）保留 no_eq。
+- `467d26ba` / `6a3becfc` / `ff4c02cf` / `3ad47db4` / `6f4500c8` / `47880ad8`：hover 的 snapshot-first 分支，覆盖
+  include 目标、属性、模块声明名、模板参数、module import、预处理指令关键字、Doxygen 命令（纯 view/快照输入的那些，
+  其余 hover 仍走 snapshot_query Session fallback）。
 
 **仍待办**（详见 docs/salsa-migration-audit.md）：首次 WorkspaceIdentity 注册的 O(N²) 发布模型；W6 其余 host-lock
 读方法；W7 的 13 处 snapshot_query（hover/completion/inlay_hint/semantic_token/code_action/diagnostics/
