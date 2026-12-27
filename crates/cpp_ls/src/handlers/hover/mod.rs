@@ -162,7 +162,31 @@ pub async fn on_hover(
             if let Some(found) = module_declaration_hover(&view, reading) {
                 return Some(found);
             }
-            hover_of_a_template_parameter_in_snapshot(&snapshot, &view, reading).map(markdown)
+            if let Some(card) = hover_of_a_template_parameter_in_snapshot(&snapshot, &view, reading)
+            {
+                return Some(markdown(card));
+            }
+            // **A directive keyword's own hover** (`#ifdef`, `#define`, …) is a text fact: the written directive
+            // list plus the word under the cursor, no Session. Macro names inside the directive still need the
+            // macro environment and fall through to the Session path.
+            if let Some(directive) = written.directive_at(in_the_file) {
+                use cpp_code_analysis::preprocess::directive::DirectiveKind;
+                let kind = directive.directive.kind();
+                let word = word_in_the_file(&view, in_the_file);
+                if !word.is_empty()
+                    && matches!(
+                        kind,
+                        DirectiveKind::Ifdef
+                            | DirectiveKind::Ifndef
+                            | DirectiveKind::Define
+                            | DirectiveKind::Undef
+                    )
+                    && word == kind.name()
+                {
+                    return Some(markdown(format!("`#{word}` — a preprocessor directive.")));
+                }
+            }
+            None
         })
         .await;
     match include_answer {
