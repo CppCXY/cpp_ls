@@ -29,6 +29,8 @@
 
 - `6a116df8`：`snapshot_database_query` 改为 FnMut 并在 Salsa 因并发 input write 取消 snapshot 时重试（最多 4 次，
   cancel_token 取消不重试），根治偶发 ContentModified。
+- `15312bf4`：CppSnapshot::type_at 的第一个真实实现：简单标识符表达式（唯一 Variable 定义 + computed declared type）
+  由 snapshot definitions_at 直接给出 ExpressionType；其它表达式仍 Unknown，回退不变。
 - `128c8c61`：WorkspaceIdentity 改用 writer-side 工作 maps，`snapshot()` 时一次发布；summary 插入/forget 不再为取
   order/FileId 触发 identity snapshot。4000 首次注册 + 一次 snapshot 从 ~614ms 降到 ~1.6ms。
 
