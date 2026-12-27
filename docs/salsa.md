@@ -446,7 +446,7 @@ the outer Session `RwLock` yet.
 ## 2026-12-26 post-audit status
 
 The code and evidence are in [salsa-migration-audit.md](salsa-migration-audit.md) (working-tree audit note) and the
-migration report. Fixed since the audit: evicted-rendering liveness, Eq/backdating for 35 of 40 tracked queries,
+migration report. Fixed since the audit: evicted-rendering liveness, Eq/backdating for 39 of 40 tracked queries,
 content-based publication of the workspace tables, the immortal NameSetKey leak, snapshot line-index reuse,
 default-macro publication moved out of read queries, duplicate workspace-id registration fast paths, and a
 per-request snapshot FileProvider cache. Still open: first-registration WorkspaceIdentity COW, the remaining W6

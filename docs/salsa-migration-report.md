@@ -16,6 +16,9 @@
 - `8038a09d`：TokensOf/WrittenFile 派生 Eq，`tokens_of`/`written_file` 去 no_eq（no_eq 只剩 5/40：
   parsed_rendering、两个 macro environment、cooked_reading、cooked_readings_state）。
 - `f118121f`：snapshot 的 FileProvider map 用 OnceLock 每请求只建一次。
+- `8f73d18a`：CookedFile、Readings、MacroCandidate、analysis MacroEnvironment 与 cpp_parser::MacroEnvironment 补 Eq；
+  cooked_reading / cooked_readings_state / workspace_macro_environment / macro_environment 去 no_eq。现在
+  **39/40** tracked query 参与 backdating，仅 parsed_rendering（CppSyntaxTree 无 Eq）保留 no_eq。
 
 **仍待办**（详见 docs/salsa-migration-audit.md）：首次 WorkspaceIdentity 注册的 O(N²) 发布模型；W6 其余 host-lock
 读方法；W7 的 13 处 snapshot_query（hover/completion/inlay_hint/semantic_token/code_action/diagnostics/
