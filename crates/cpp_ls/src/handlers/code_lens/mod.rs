@@ -152,7 +152,7 @@ pub async fn on_code_lens_resolve(
     let name_end = data.name_end;
     let snapshot_resolved =
         snapshot_database_query(context.analysis(), cancel_token, move |snapshot| {
-            let uri = snapshot_uri?;
+            let uri = snapshot_uri.clone()?;
             let path = uri_to_file_path(&uri)?;
             let summary = snapshot.summary(&path)?;
             let fact = eligible_functions(&summary.declarations).find(|fact| {
@@ -161,7 +161,7 @@ pub async fn on_code_lens_resolve(
             })?;
             let places = references::places_of_in_snapshot(&snapshot, fact, path.clone(), false)?;
             let places = locations_of_in_snapshot(&snapshot, &places);
-            let mut lens = snapshot_lens;
+            let mut lens = snapshot_lens.clone();
             lens.command =
                 the_command(client, &uri, lens.range.start, places.clone(), places.len());
             lens.data = None;

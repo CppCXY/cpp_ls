@@ -46,8 +46,8 @@ pub async fn on_selection_range(
             let held = snapshot.file(id)?;
             let view = snapshot.view(&path)?;
             let mut answered = Vec::with_capacity(snapshot_positions.len());
-            for position in snapshot_positions {
-                let offset = file_offset_at_position_in_written(&written.tokens, position)?;
+            for position in &snapshot_positions {
+                let offset = file_offset_at_position_in_written(&written.tokens, *position)?;
                 let chain = selection_chain_of_view(&view, offset);
                 answered.push(chain_of(&held, &chain)?);
             }
