@@ -27,6 +27,11 @@
 - `888faa47`：hover 的 snapshot 分支遇到 Salsa Cancelled（后台 input write）落回 Session 路径，不再把并发写
   变成 hover 的 ContentModified。
 
+- `6a116df8`：`snapshot_database_query` 改为 FnMut 并在 Salsa 因并发 input write 取消 snapshot 时重试（最多 4 次，
+  cancel_token 取消不重试），根治偶发 ContentModified。
+- `128c8c61`：WorkspaceIdentity 改用 writer-side 工作 maps，`snapshot()` 时一次发布；summary 插入/forget 不再为取
+  order/FileId 触发 identity snapshot。4000 首次注册 + 一次 snapshot 从 ~614ms 降到 ~1.6ms。
+
 **仍待办**（详见 docs/salsa-migration-audit.md）：首次 WorkspaceIdentity 注册的 O(N²) 发布模型；W6 其余 host-lock
 读方法；W7 的 13 处 snapshot_query（hover/completion/inlay_hint/semantic_token/code_action/diagnostics/
 file_context 完全 Session 路径，definition/signatureHelp 仍 fallback）；W8 外层 RwLock。新增的
