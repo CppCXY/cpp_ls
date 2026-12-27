@@ -863,6 +863,45 @@ impl CppSnapshot {
             return self.type_at(view, at);
         }
 
+        // **Unary `*` and `&` over a snapshot-known operand type** — the type-level arithmetic is pure once the
+        // operand's type is known. `*p` only for a pointer (class operator* / iterator models still need the index
+        // and stay Unknown); `&x` wraps the operand type in a pointer, or decays a function type, exactly like the
+        // engine's address-of arm.
+        if cpp_parser::CppSyntaxKind::from(expression.kind())
+            == cpp_parser::CppSyntaxKind::UnaryExpr
+        {
+            let offset_of = |operand: &cpp_parser::CppSyntaxNode| {
+                file::coordinates::ReadingOffset::new(usize::from(operand.text_range().start()))
+            };
+            if let Some(operand) = index::project::unary_operand_with(&expression, "*")
+                && let Some(Known::Yes(inner)) = self.type_at(view, offset_of(&operand))
+                && let Some(index::types::ComputedType::Pointer(pointee)) = inner.type_value
+            {
+                let computed = (*pointee).clone();
+                return Some(Known::Yes(ExpressionType {
+                    expression: expression.text().to_string().trim().to_string(),
+                    type_of: computed.to_string(),
+                    type_value: Some(computed),
+                    file: inner.file,
+                }));
+            }
+            if let Some(operand) = index::project::unary_operand_with(&expression, "&")
+                && let Some(Known::Yes(inner)) = self.type_at(view, offset_of(&operand))
+                && let Some(value) = inner.type_value
+            {
+                let computed = match value {
+                    value @ index::types::ComputedType::Function(_) => value.decay(),
+                    other => index::types::ComputedType::Pointer(std::sync::Arc::new(other)),
+                };
+                return Some(Known::Yes(ExpressionType {
+                    expression: expression.text().to_string().trim().to_string(),
+                    type_of: computed.to_string(),
+                    type_value: Some(computed),
+                    file: inner.file,
+                }));
+            }
+        }
+
         // **`sizeof` / `alignof` are a `size_t`** whatever they apply to. Like the engine, this is a shape test on
         // the expression text because the grammar spells both as a UnaryExpr/Initializer.
         {
