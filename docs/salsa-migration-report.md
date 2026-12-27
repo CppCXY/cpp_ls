@@ -31,6 +31,7 @@
   cancel_token 取消不重试），根治偶发 ContentModified。
 - `15312bf4`：CppSnapshot::type_at 的第一个真实实现：简单标识符表达式（唯一 Variable 定义 + computed declared type）
   由 snapshot definitions_at 直接给出 ExpressionType；其它表达式仍 Unknown，回退不变。
+- `0390f9d4`：type_at 再覆盖纯字面量（整数/浮点/字符/字符串/bool/nullptr，按 token 拼写取类型）；其余表达式仍 Unknown。
 - `128c8c61`：WorkspaceIdentity 改用 writer-side 工作 maps，`snapshot()` 时一次发布；summary 插入/forget 不再为取
   order/FileId 触发 identity snapshot。4000 首次注册 + 一次 snapshot 从 ~614ms 降到 ~1.6ms。
 
