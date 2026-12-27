@@ -144,6 +144,9 @@ pub struct CppSnapshot {
     project_paths: Arc<HashMap<String, PathBuf>>,
     /// The project configuration report the session was built with.
     project_config: Arc<crate::ConfigReport>,
+    /// Per-file language config and toolchain predefined macros, published for snapshot semantic classification.
+    language_by_path: Arc<HashMap<String, cpp_parser::features::LanguageConfig>>,
+    predefined_macros: Arc<HashMap<String, String>>,
     /// Per-header context choices, keyed by normalized header path.
     header_context_overrides: Arc<HashMap<String, PathBuf>>,
     /// The `FileProvider` map over this snapshot's sources, built on first use. References and macro-reference
@@ -243,6 +246,27 @@ impl CppSnapshot {
     /// The project configuration report this snapshot was built from.
     pub fn project_config(&self) -> Arc<crate::ConfigReport> {
         Arc::clone(&self.project_config)
+    }
+
+    /// The per-file language configuration published at Session install (the input Semantic classification's
+    /// predefined-macro check used to read from Session's per-file config memo).
+    pub fn language_config_for(&self, path: &Path) -> Option<cpp_parser::features::LanguageConfig> {
+        self.language_by_path
+            .get(path.to_string_lossy().as_ref())
+            .cloned()
+    }
+
+    /// **A macro predefined by the standard or the toolchain**, with the same three sources
+    /// `Session::predefined_macro` checks (standard's own, position-dependent, toolchain -dM table).
+    pub fn predefined_macro(&self, name: &str, path: &Path) -> Option<String> {
+        let language = self.language_config_for(path)?;
+        if let Some(value) = crate::session::the_standards_own_macro(name, &language) {
+            return Some(value);
+        }
+        if crate::session::a_macro_whose_value_depends_on_the_use(name) {
+            return Some(String::new());
+        }
+        self.predefined_macros.get(name).cloned()
     }
 
     pub fn pending(&self) -> usize {
@@ -1504,6 +1528,9 @@ pub struct CppDatabaseHost {
     project_paths: Arc<HashMap<String, PathBuf>>,
     /// The project configuration report the live session was built with.
     project_config: Arc<crate::ConfigReport>,
+    /// Per-file language config and toolchain predefined macros, published for snapshot semantic classification.
+    language_by_path: Arc<HashMap<String, cpp_parser::features::LanguageConfig>>,
+    predefined_macros: Arc<HashMap<String, String>>,
     /// Per-header context choices, keyed by normalized header path.
     header_context_overrides: Arc<HashMap<String, PathBuf>>,
 }
@@ -1561,6 +1588,8 @@ impl Default for CppDatabaseHost {
             texts: HashMap::new(),
             project_paths: Arc::new(HashMap::new()),
             project_config: Arc::new(crate::ConfigReport::none()),
+            language_by_path: Arc::new(HashMap::new()),
+            predefined_macros: Arc::new(HashMap::new()),
             header_context_overrides: Arc::new(HashMap::new()),
         }
     }
@@ -1599,6 +1628,8 @@ impl CppDatabaseHost {
             cooked_shapes: Arc::clone(&self.cooked_shapes),
             project_paths: Arc::clone(&self.project_paths),
             project_config: Arc::clone(&self.project_config),
+            language_by_path: Arc::clone(&self.language_by_path),
+            predefined_macros: Arc::clone(&self.predefined_macros),
             header_context_overrides: Arc::clone(&self.header_context_overrides),
             snapshot_files_cache: std::sync::OnceLock::new(),
         }
@@ -1873,6 +1904,16 @@ impl CppDatabaseHost {
     /// Mirror the Session's project configuration report into snapshot readers.
     pub fn publish_project_config(&mut self, config: Arc<crate::ConfigReport>) {
         self.project_config = config;
+    }
+    /// Publish the per-file language configs and the toolchain's predefined macro table for snapshot semantic
+    /// classification (the two inputs `Session::classified_names` used to read from the Session).
+    pub fn publish_semantic_inputs(
+        &mut self,
+        languages: Arc<HashMap<String, cpp_parser::features::LanguageConfig>>,
+        predefined_macros: Arc<HashMap<String, String>>,
+    ) {
+        self.language_by_path = languages;
+        self.predefined_macros = predefined_macros;
     }
 
     /// Mirror the Session's chosen header contexts into snapshot readers.

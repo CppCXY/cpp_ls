@@ -1153,7 +1153,10 @@ fn the_directive_defining(name: &str, text: &str, offset: usize) -> Option<Strin
     }
     settled
 }
-fn the_standards_own_macro(name: &str, language: &features::LanguageConfig) -> Option<String> {
+pub(crate) fn the_standards_own_macro(
+    name: &str,
+    language: &features::LanguageConfig,
+) -> Option<String> {
     use cpp_parser::features::{Family, Standard};
     let family = language.family();
     let c_standard = language
@@ -1199,7 +1202,7 @@ fn the_standards_own_macro(name: &str, language: &features::LanguageConfig) -> O
 /// these), and [`the_standards_own_macro`] answers *values*, which these have none of that a reading could fold:
 /// `__LINE__` is the line it stands on. What a caller needs for a colour is the one bit — "this name is a macro" — so
 /// this is its own list rather than a fake value in the other one.
-fn a_macro_whose_value_depends_on_the_use(name: &str) -> bool {
+pub(crate) fn a_macro_whose_value_depends_on_the_use(name: &str) -> bool {
     matches!(
         name,
         "__LINE__" | "__FILE__" | "__DATE__" | "__TIME__" | "__COUNTER__"

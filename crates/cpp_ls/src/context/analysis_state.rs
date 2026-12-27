@@ -1204,6 +1204,28 @@ impl AnalysisState {
         let project_paths = Arc::new(session.project_path_spellings().clone());
         let project_config = Arc::new(session.project_config().clone());
         let header_context_overrides = Arc::new(session.header_context_overrides_snapshot());
+        let languages = {
+            let mut languages = std::collections::HashMap::new();
+            for key in session.project_path_spellings().keys() {
+                let path = std::path::Path::new(key);
+                languages.insert(key.clone(), session.config_for(path).language_for(path));
+            }
+            Arc::new(languages)
+        };
+        let predefined_macros = Arc::new(
+            session
+                .toolchain()
+                .map(|toolchain| {
+                    toolchain
+                        .macros()
+                        .into_iter()
+                        .map(|(name, value)| {
+                            (name.to_string(), value.unwrap_or_default().to_string())
+                        })
+                        .collect::<std::collections::HashMap<_, _>>()
+                })
+                .unwrap_or_default(),
+        );
         self.update("install the session", move |slot| {
             let mut host = database
                 .lock()
@@ -1211,6 +1233,7 @@ impl AnalysisState {
             host.publish_project_paths(project_paths);
             host.publish_project_config(project_config);
             host.publish_header_context_overrides(header_context_overrides);
+            host.publish_semantic_inputs(languages, predefined_macros);
             host.reset_workspace_file_ids();
             *slot = Some(session);
         })
