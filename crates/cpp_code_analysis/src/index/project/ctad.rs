@@ -113,7 +113,7 @@ impl ClassTemplate {
 /// and neither from a full member/base list.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn the_class_template_arguments(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -221,7 +221,7 @@ pub(crate) fn the_class_template_arguments(
 /// The class template `written` names, from its declaration — `None` for a non-template, a spelling with arguments,
 /// or a name no declaration of which is a class.
 fn the_class_template(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     root: &CppSyntaxNode,
     written: &str,
@@ -310,7 +310,7 @@ fn the_class_template(
 /// the bare spelling of a braced initialisation whose deduction failed: a class template with no arguments is not a
 /// type, so the honest answer there is `Unknown` rather than the name the file wrote.
 pub(crate) fn names_a_class_template(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     root: &CppSyntaxNode,
     written: &str,
@@ -423,7 +423,7 @@ impl Bindings {
 
 /// **Guides read from the summary when the declaring file has no `FileView`.** The fact carries the template head's
 /// names, each parameter's structured type and pack bit, and the return as a `ComputedType`; no spelling is parsed.
-fn guides_from_facts(index: &ProjectIndex, file: &Path, simple: &str) -> Vec<DeductionGuide> {
+fn guides_from_facts(index: &dyn TypeIndex, file: &Path, simple: &str) -> Vec<DeductionGuide> {
     let Some(summary) = index.summary(file) else {
         return Vec::new();
     };
@@ -860,7 +860,7 @@ fn a_guide_deduces(
 /// **A constructor's candidate**, from its parameter facts — the C++17 implicit guide. A constructor whose parameter
 /// is a guide-local template parameter (`tuple(_UElements&&…)`) matches no class parameter and is not a candidate.
 fn a_constructor_deduces(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     constructor: &ProjectConstructor,
     arguments: &[ComputedType],
     initialization: Initialization,
@@ -1133,7 +1133,7 @@ struct ProjectConstructor {
 /// **The constructors in a class's own direct rows** — filtered by the language's definition of a constructor: a
 /// function whose name is the class's own.
 fn constructors_in(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     rows: &[FactRef],
     simple: &str,
 ) -> Vec<ProjectConstructor> {
@@ -1163,7 +1163,7 @@ fn constructors_in(
 /// `_T1 first; _T2 second;` is the standard case, and a class whose constructors this reading cannot see is exactly
 /// where a field-shaped implicit guide is the only evidence left.
 fn a_field_pattern_deduces(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     rows: &[FactRef],
     arguments: &[ComputedType],
     class: &ClassTemplate,
@@ -1200,7 +1200,7 @@ fn a_field_pattern_deduces(
 }
 
 fn an_aggregate_deduces(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     rows: &[FactRef],
     arguments: &[ComputedType],
     class: &ClassTemplate,

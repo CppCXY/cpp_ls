@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 pub(crate) fn direct_member(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -562,7 +562,7 @@ pub(crate) fn names_a_template_parameter(spelling: &str, parameters: &[String]) 
 /// no members either way, so it walks on — while the member **list** reports the gap, because a list is a claim
 /// about what a type has.
 pub(crate) fn bases_of(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -581,7 +581,7 @@ pub(crate) fn bases_of(
 /// [ases_of], with the file's declaration table threaded in — see [crate::sema::declarations::ShapeTable].
 pub(crate) fn bases_of_with(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -592,7 +592,7 @@ pub(crate) fn bases_of_with(
 
 pub(crate) fn bases_of_inner(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -750,7 +750,7 @@ pub(crate) fn collect_class_names(ty: &ComputedType, into: &mut Vec<String>) {
 /// The same one step of the same rule is what [`resolve_aliases`] does for an alias's target and documents there;
 /// both ask it through [`is_declared`], so "the buffer first, the index second" is not decided twice.
 pub(crate) fn resolved_in_the_enclosing_scopes(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     path: &Path,
     owner: &str,

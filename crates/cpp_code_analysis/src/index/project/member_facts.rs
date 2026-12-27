@@ -61,7 +61,7 @@ pub(crate) fn a_pair_member_fact(class: &str, member: &str, type_of: ComputedTyp
 
 pub(crate) fn member_fact(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -74,7 +74,7 @@ pub(crate) fn member_fact(
 
 pub(crate) fn member_fact_inner(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -302,7 +302,7 @@ pub(crate) fn without_arguments(class: &str) -> &str {
 /// second copy of "which names go with which arguments" is a second place to get the pairing wrong.
 pub(crate) fn member_bindings(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -326,7 +326,7 @@ pub(crate) fn member_bindings(
 /// `None` when no guide or constructor covers every class parameter, or when the candidates disagree; a guessed
 /// instantiation is worse than the written template name.
 pub(crate) fn deduced_class_template_arguments(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -348,7 +348,7 @@ pub(crate) fn deduced_class_template_arguments(
 
 pub(crate) fn class_template_parameters(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -407,7 +407,7 @@ pub(crate) const MAX_ALIAS_DEPTH: usize = 8;
 /// and why a bound is needed at all.
 pub(crate) fn resolve_aliases(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -440,7 +440,7 @@ pub(crate) fn resolve_aliases(
 /// [`TypeBindings::applied_to`].
 pub(crate) fn resolve_aliases_with_arguments(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -463,7 +463,7 @@ pub(crate) fn resolve_aliases_with_arguments(
 /// members of `std::string` as undefined. Ten false positives on one file, all from this fallback.
 pub(crate) fn resolve_aliases_or_unresolved(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -737,7 +737,7 @@ pub(crate) fn without_template_arguments(written: &str) -> String {
 
 pub(crate) fn alias_target_of(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -872,7 +872,7 @@ fn the_close_of(text: &str, open: usize) -> Option<usize> {
 /// spelling in its own right — and deliberately a *cheap* question: a scope in the buffer or one fact in the
 /// index is answered without walking anything.
 pub(crate) fn is_declared(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     path: &Path,
     spelling: &str,
@@ -912,7 +912,7 @@ pub(crate) fn is_declared(
 /// Longest prefix first, so `a::b::c` asks about `a::b` before `a` — a namespace declared inside another one is the case
 /// that needs it. A spelling with no alias in it comes back unchanged, which is what keeps this additive.
 pub(crate) fn through_a_namespace_alias(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     spelling: &str,
 ) -> String {

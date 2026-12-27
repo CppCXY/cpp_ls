@@ -18,7 +18,7 @@ use cpp_parser::CppSyntaxNode;
 use cpp_parser::token_at;
 
 pub(crate) fn declaration_of_expression(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -234,7 +234,7 @@ pub(crate) fn a_lambdas_body_the_callee_names(
 pub(crate) fn type_of_a_call(
     memo: &TypeMemo,
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -656,7 +656,7 @@ pub(crate) fn a_ranges_algorithm_the_call_names(callee: &CppSyntaxNode) -> Optio
 }
 
 pub(crate) fn a_callee_that_names_a_type(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     callee: &CppSyntaxNode,
 ) -> Option<String> {
@@ -725,7 +725,7 @@ pub(crate) fn the_names_the_call_may_use(callee: &CppSyntaxNode) -> Vec<String> 
 /// is not about the type. A set that still disagrees answers `None` — choosing between them is overload *ranking*, which this
 /// layer does not do.
 pub(crate) fn the_return_the_overloads_agree_on(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     names: &[String],
     written_arguments: &[ComputedType],
@@ -914,7 +914,7 @@ pub(crate) fn read_the_way_auto_does(written: &str) -> String {
 /// through to its declaration's return type, which is the honest answer when no alias is known.
 pub(crate) fn iterator_type(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -1024,7 +1024,7 @@ pub(crate) fn written_template_arguments(callee: &CppSyntaxNode) -> Vec<Computed
 /// `None` when nothing declares the name, or when the only declaration has no scope (a class at file scope is
 /// already spelled correctly, and qualifying it would look for `::Widget`).
 pub(crate) fn qualified_from_the_index(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     from: &Path,
     class: &str,
 ) -> Option<String> {
@@ -1061,7 +1061,7 @@ pub(crate) fn qualified_from_the_index(
 pub(crate) fn declaration_of_a_callee(
     memo: &TypeMemo,
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -1394,7 +1394,7 @@ pub(crate) struct Callee {
 /// two share.
 pub(crate) fn callees_of_a_call(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -1509,7 +1509,7 @@ pub(crate) fn the_call_around(callee: &CppSyntaxNode) -> Option<CppSyntaxNode> {
 /// [`the_one_the_arguments_select`] so that the two decide alike.
 pub(crate) fn the_declaration_the_arguments_pick(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -1581,7 +1581,7 @@ pub(crate) fn the_name_without_its_arguments(written: &str) -> &str {
 /// the engine cannot read. The engine's answer is a `ComputedType`; this converts the representation and parses nothing.
 pub(crate) fn the_types_of_the_arguments(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -1629,7 +1629,7 @@ pub(crate) struct CandidateDeclaration {
 impl CandidateDeclaration {
     /// **A candidate whose parameters the index can resolve** — the ordinary case: a declaration a summary or a
     /// cooked reading filed.
-    pub(crate) fn resolved(index: &ProjectIndex, file: &Path, fact: &DeclFact) -> Self {
+    pub(crate) fn resolved(index: &dyn TypeIndex, file: &Path, fact: &DeclFact) -> Self {
         // **The list-level `...` comes from the fact, and a pack from its parameters** — the two syntaxes that make a
         // callee accept a variable number of arguments, combined into the one flag the ranking takes. See
         // [`DeclFact::variadic_parameters`].
@@ -1651,7 +1651,7 @@ impl CandidateDeclaration {
         file: &Path,
         fact: DeclFact,
         parameters: &[index::params::ParameterFact],
-        index: &ProjectIndex,
+        index: &dyn TypeIndex,
     ) -> Self {
         let types = parameters
             .iter()
@@ -1850,7 +1850,7 @@ fn width_of_a_name(name: &str, wide: &mut bool, narrow: &mut bool) {
 /// members" and "this analysis cannot say" are different answers and a caller shows them differently.
 pub(crate) fn member_callees(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -1927,7 +1927,7 @@ pub(crate) fn member_callees(
 pub(crate) fn callee_of_a_call(
     memo: &TypeMemo,
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -1989,7 +1989,7 @@ pub(crate) fn callee_of_a_call(
 /// segment and resolves the qualifier as a type, and stops when the qualifier is itself a member *template* of an
 /// instantiation (see [`names_a_member_of_an_instantiation`]).
 pub(crate) fn a_members_answer_as_a_type(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -2088,7 +2088,7 @@ fn a_reference_alias(type_of: &ComputedType) -> Option<ReferenceAlias> {
 /// own class name is qualified through the index (`basic_string` in `<string>` is `std::basic_string`), and the
 /// use's `const`/`volatile` is re-applied to it — the qualifier is a property of the *use*, not of the alias.
 fn a_class_through_its_aliases(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     class_type: &ComputedType,
 ) -> ComputedType {
@@ -2122,7 +2122,7 @@ fn a_class_through_its_aliases(
 /// The target is the alias declaration's own `type_of` (an alias's target *is* its type, see `declared_alias_target`),
 /// with the alias's parameters paired with the arguments the use wrote. No spelling is parsed.
 fn a_class_alias_target(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     name: &str,
     arguments: &[ComputedType],
@@ -2150,7 +2150,7 @@ fn a_class_alias_target(
 /// An alias's target is written where the alias is declared, often unqualified, while a member question is asked with
 /// the name the index keys. Only a `Named`/`Generic` class is qualified; a fundamental or an unnamed shape is kept.
 fn a_class_named_with_the_index(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     type_of: ComputedType,
 ) -> ComputedType {
@@ -2185,7 +2185,7 @@ fn a_class_named_with_the_index(
 /// scope (a class's template parameters, a member's own): both are what resolve a name that the current class does not
 /// declare, the same two pieces the spelling walk carries. `depth` bounds the recursion at [`MAX_ALIAS_HOPS`].
 fn a_type_through_the_members(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -2342,7 +2342,7 @@ fn a_type_through_the_members(
 /// When the qualifier is itself a member template of an instantiation (`A<args>::template rebind<t>::other`), the walk
 /// stops and reports the gap rather than guessing.
 fn a_name_through_the_members(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -2435,7 +2435,7 @@ fn a_name_through_the_members(
 /// paired, a member alias, a class alias, or a class the index knows (`std::allocator`).
 #[allow(clippy::too_many_arguments)]
 fn a_qualifier_through_the_members(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -2501,7 +2501,7 @@ fn a_qualifier_through_the_members(
 /// lower, and the caller then leaves the qualifier unresolved rather than guessing: `None`.
 #[allow(clippy::too_many_arguments)]
 fn an_argument_through_the_members(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -2552,7 +2552,7 @@ fn an_argument_through_the_members(
 /// from the row's substitution.
 #[allow(clippy::too_many_arguments)]
 fn a_member_of_the_class(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,

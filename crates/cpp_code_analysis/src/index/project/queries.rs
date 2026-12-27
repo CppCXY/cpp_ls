@@ -25,14 +25,14 @@ use smol_str::SmolStr;
 
 /// **Is this answer of one kind?** — a [`ProjectDefinition`] carries a reference, so the question is asked of the
 /// index that owns the declaration.
-fn is_of_kind(index: &ProjectIndex, definition: &ProjectDefinition, kind: DeclKind) -> bool {
+fn is_of_kind(index: &dyn TypeIndex, definition: &ProjectDefinition, kind: DeclKind) -> bool {
     index
         .definition_fact(definition)
         .is_some_and(|fact| fact.kind == kind)
 }
 
 /// **Is this answer a definition** (rather than a forward declaration)? See [`DeclFact::definition`].
-fn is_a_definition(index: &ProjectIndex, definition: &ProjectDefinition) -> bool {
+fn is_a_definition(index: &dyn TypeIndex, definition: &ProjectDefinition) -> bool {
     index
         .definition_fact(definition)
         .is_some_and(|fact| fact.definition)
@@ -56,7 +56,7 @@ fn is_a_definition(index: &ProjectIndex, definition: &ProjectDefinition) -> bool
 /// differ on purpose: a reader who points at `#include` or at the `<` means the same thing as one who points at
 /// `vector`, and the tree has no node for the second half of the line when the lexer never folded it.
 pub fn header_at(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     offset: usize,
     source: &str,
@@ -162,7 +162,7 @@ pub fn header_at_in_summary(
 /// Everything else stops too — a name that could not be read, a conditional the analysis cannot evaluate — for
 /// the same reason: the failure is not "not here".
 pub fn definition_across_files(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -290,7 +290,7 @@ pub fn definition_across_files(
 /// level hides, which is exactly the set of declarations a name in this position can refer to — and it is the same
 /// walk the completion after `.` shows, so a jump and the list a reader was just looking at cannot disagree.
 pub fn member_definitions_across_files(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -446,7 +446,7 @@ pub(crate) fn the_scope_of_the_answer(
 /// at the resolved class's file and only answers a name that matches, so a `parse` in another header is not a jump.
 fn a_static_member_fact(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -496,7 +496,7 @@ fn a_static_member_fact(
 }
 
 pub fn definitions_across_files(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -833,7 +833,7 @@ impl ConceptDeclarations {
 /// The argument types are bound to the declaration's template parameters **in order** (`describe(T)` with
 /// `describe(1.5)` binds `T = double`), which is the one deduction this needs and the one it can do exactly.
 pub(crate) fn the_overload_a_call_names(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -1035,7 +1035,7 @@ pub struct ProjectMacro {
 /// [`UnknownReason::UnparsableName`] when the offset is not on a name at all, which is the ordinary answer for
 /// most cursor positions.
 pub fn macro_across_files(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     root: &CppSyntaxNode,
     path: &Path,
     offset: usize,

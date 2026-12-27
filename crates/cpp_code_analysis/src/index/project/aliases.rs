@@ -85,7 +85,7 @@ pub(crate) const MAX_ALIAS_PASSES: usize = 4;
 /// member of the current class always wins over a same-named alias three classes back.
 pub(crate) fn a_spelling_through_the_aliases(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -172,7 +172,7 @@ pub(crate) fn substituted_through(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn a_spelling_through_the_aliases_in(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -495,7 +495,7 @@ pub(crate) fn a_spelling_through_the_aliases_in(
 /// declares none of its own, and answering that one would be answering nothing.
 pub(crate) fn a_member_the_class_declares(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -695,7 +695,7 @@ pub(crate) fn split_the_operators_of(spelling: &str) -> (String, String, String)
 
 pub(crate) fn through_an_operator_arrow(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -713,7 +713,7 @@ pub(crate) fn through_an_operator_arrow(
 /// template parameter this call cannot substitute.
 pub(crate) fn the_class_an_arrow_points_at(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -873,7 +873,7 @@ pub(crate) fn is_a_builtin_name(name: &str) -> bool {
 /// walk followed it into a trait template instead of the class it produces. `element_type` is the standard's own
 /// answer to this question (`std::pointer_traits` is written in terms of it) and it is one lookup away.
 pub fn element_type_of(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -895,7 +895,7 @@ pub fn element_type_of(
 
 pub(crate) fn the_element_type_of(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,

@@ -31,7 +31,7 @@ use cpp_parser::typed_ancestors;
 /// while `for (auto x : v)` states the range in the loop's own syntax.
 pub(crate) fn range_for_element_type(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -122,7 +122,7 @@ pub(crate) fn range_for_element_type(
 /// `None` when the expression is not one of these shapes — the caller falls back to typing it as a value.
 pub(crate) fn element_of_a_range_expression(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -292,7 +292,7 @@ fn the_initializer_a_name_binds(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn the_element_a_lambda_parameter_receives(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -417,7 +417,7 @@ pub(crate) fn the_element_a_lambda_parameter_receives(
 /// trait, a condition naming two candidates, an alias whose target does not mention the parameter.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn a_narrowed_generic_parameter(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -569,7 +569,7 @@ fn the_two_arguments_of_is_same_v(written: &str) -> Option<(String, String)> {
 /// `std::variant<Circle, Rect>`), and the class must actually be a variant — a project's own `visit` is not this.
 #[allow(clippy::too_many_arguments)]
 fn the_alternatives_a_visit_hands(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -678,7 +678,7 @@ pub(crate) fn the_two_operands_of_a_pipe(
 pub(crate) fn adapted_element(
     element: &Known<(ComputedType, PathBuf)>,
     adaptor: &CppSyntaxNode,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -761,7 +761,7 @@ pub(crate) fn adapted_element(
 fn the_member_a_lambdas_return_names(
     lambda: &CppLambdaExpr,
     element: &ComputedType,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -855,7 +855,7 @@ pub(crate) fn element_of_the_element(element: &ComputedType) -> Option<ComputedT
 /// the expression, and its element is the answer.
 pub(crate) fn element_of_an_iterator_expression(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -1033,7 +1033,7 @@ pub(crate) fn range_element_of(container: &ComputedType) -> Option<ComputedType>
 /// shape the parser gives every initialized declaration, `int x = 0;` and `auto x = f();` alike.
 pub(crate) fn initializer_type(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -1405,7 +1405,7 @@ pub(crate) fn auto_substituted(
     Some(type_of)
 }
 
-pub(crate) fn what_a_call_has_in(index: &ProjectIndex, fact: &DeclFact) -> Option<ComputedType> {
+pub(crate) fn what_a_call_has_in(index: &dyn TypeIndex, fact: &DeclFact) -> Option<ComputedType> {
     match fact.kind {
         // `Widget()` is a temporary of `Widget`, so a call of a class has the class. `DeclKind::Type` is exactly
         // "this declaration declares a class-like type", which is the case a call whose callee is a *type* lands in.
@@ -1457,7 +1457,7 @@ pub(crate) fn written_like_a_macro(word: &str) -> bool {
 /// point, and this layer has no way to read a specialization it has not been taught.
 pub(crate) fn structured_binding_type(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,

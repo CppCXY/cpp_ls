@@ -44,7 +44,7 @@ use cpp_parser::CppSyntaxNode;
 ///   nobody indexed.
 /// * `Unknown(UnparsableName)` — the offset is not on a member access at all.
 pub fn member_across_files(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -73,7 +73,7 @@ pub fn member_across_files(
 pub(crate) fn member_across_files_with(
     memo: &TypeMemo,
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -200,7 +200,7 @@ pub(crate) fn the_braced_initialiser_of(
 /// keeps the substituted fact (`Node *` for a base's `T *`), which a definition reference cannot: a
 /// [`ProjectDefinition`] points at the declaration's own arena entry.
 pub(crate) fn a_member_row_of_the_enclosing_class(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -277,7 +277,7 @@ pub(crate) fn the_elements_of_a_braced_list(expression: &CppSyntaxNode) -> Vec<C
 /// expression is an `IdentifierExpr`, which `declaration_of_expression` declines. The index answers whether the spelling
 /// is a class, and a spelling that already carries `<…>` is its own type — nothing to look up.
 pub(crate) fn a_type_the_expression_names(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     expression: &CppSyntaxNode,
 ) -> Option<String> {
@@ -335,7 +335,7 @@ pub(crate) fn a_type_the_expression_names(
 /// scope when it is unqualified, and `None` is returned for everything that is not an alias — including a real namespace
 /// with no members, which is a different answer.
 pub(crate) fn a_namespace_aliass_target(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     class: &str,
 ) -> Option<String> {
@@ -370,7 +370,7 @@ pub(crate) fn a_namespace_aliass_target(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn the_arguments_a_braced_initialisation_deduces(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -431,7 +431,7 @@ pub(crate) fn the_arguments_a_braced_initialisation_deduces(
 /// strips) and for a substitution that does not land on a class.
 pub(crate) fn the_pointee_of_a_handle(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -543,7 +543,7 @@ pub(crate) fn the_class_spelling(type_of: &ComputedType) -> String {
 /// [`resolve_aliases_with_arguments`].
 pub(crate) fn member_access_class_and_arguments(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -585,7 +585,7 @@ pub(crate) fn member_access_class_and_arguments(
 /// reasons it was — "the class has no members" and "every member of it is `private` from here" are different facts
 /// about the program, and only one of them has a fix the reader can apply.
 pub(crate) fn offerable_members(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -644,7 +644,7 @@ pub(crate) fn offerable_members(
 /// Empty when the cursor is not in a class at all — the ordinary case for a `.cpp` file — and the caller then
 /// offers only public members.
 pub(crate) fn classes_the_cursor_is_in(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -756,7 +756,7 @@ pub(crate) fn classes_the_cursor_is_in(
 /// pull** (`assign-type-check`: 1 221 ms of a 1 497 ms diagnostic pass, two classes). This is the same first step,
 /// exposed: one `direct_members`, measured at 4–16 ms.
 pub fn own_members_of(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -796,7 +796,7 @@ pub(crate) fn the_class_name(written_type: &str) -> &str {
 /// that could be named (an empty list has nothing to label). A `static` member is skipped rather than disqualifying:
 /// it is not part of the positional list.
 pub(crate) fn aggregate_fields_of(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -861,7 +861,7 @@ pub(crate) fn aggregate_fields_of(
 /// [own_members_of], with the file's declaration table threaded in.
 pub fn own_members_of_with(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -873,7 +873,7 @@ pub fn own_members_of_with(
 /// * No conditional region. A member of a class in the buffer comes back with [`FactGuard::Unconditional`]
 ///   whatever `#if` it is really in — see `fact_from_binding`. A class from the index does carry its regions.
 pub fn members_of(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -895,7 +895,7 @@ pub fn members_of(
 /// **The computation-layer entry**: the class is already a `ComputedType`, so its name and arguments are
 /// taken from the structure rather than from a spelling that would have to be split again.
 pub fn members_of_computed(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -919,7 +919,7 @@ pub fn members_of_computed(
 /// diagnostics pass quadratic (`docs/diagnostics-performance.md` §2.4 — 1 801 builds, 6.6 s of 7.2 s).
 pub fn members_of_with(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -1013,7 +1013,7 @@ impl ProjectIndex {
 
 /// **`std::pair`'s two members as a member list** — the one standard shape whose members are fixed by its arguments
 /// rather than by a declaration this index holds.
-fn pair_members(index: &ProjectIndex, path: &Path, class: &str) -> Option<MemberList> {
+fn pair_members(index: &dyn TypeIndex, path: &Path, class: &str) -> Option<MemberList> {
     // A real declaration wins. The synthetic list is the fallback for the standard library, which this index does
     // not hold; a project's own `pair` has facts and must be read from them, including any extra members.
     if !index.files_declaring("pair", path).is_empty() {
@@ -1047,7 +1047,7 @@ fn pair_members(index: &ProjectIndex, path: &Path, class: &str) -> Option<Member
 
 pub(crate) fn members_of_inner(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -1441,7 +1441,7 @@ pub(crate) fn members_of_inner(
 /// walk is never worse than it was.
 pub(crate) fn the_base_clauses_of(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -1547,7 +1547,7 @@ fn why_a_clause_cannot_be_walked(clause: &str) -> Option<UnknownReason> {
 ///
 /// `None` is not "no body": it is "the index cannot name the class", and the caller then keeps every fact it was given
 /// rather than emptying a member list over a spelling the index does not hold.
-fn the_file_of_a_class_body(index: &ProjectIndex, path: &Path, class: &str) -> Option<String> {
+fn the_file_of_a_class_body(index: &dyn TypeIndex, path: &Path, class: &str) -> Option<String> {
     let decl = index.definitions(class, path).value()?;
     let mut types: Vec<&ProjectDefinition> = decl
         .found
@@ -1579,7 +1579,7 @@ fn the_file_of_a_class_body(index: &ProjectIndex, path: &Path, class: &str) -> O
 /// The parameters come from the declaration of the class the clause was written in, and the arguments from `shown`;
 /// when either is missing the clause is returned unchanged, which is the direction that keeps the walk going.
 pub(crate) fn substitute_a_base_clause(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     shown: &str,
     clause: &str,
@@ -1655,7 +1655,7 @@ pub(crate) fn substitute_a_base_clause(
 /// the caller walks both, and a member the two disagree about is marked ambiguous, which is the same rule
 /// [`the_return_the_overloads_agree_on`] applies to overloads.
 pub(crate) fn the_classes_a_base_clause_names(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     clause: &str,
 ) -> Vec<String> {
@@ -1766,7 +1766,7 @@ pub(crate) fn the_classes_a_base_clause_names(
 /// `None` when the spelling is not a `::value` of a class template, when no declaration matches, or when the matched
 /// declaration does not inherit `true_type`/`false_type`: a trait the layer cannot read is not a `false`.
 pub(crate) fn the_bool_a_trait_has(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     spelled: &str,
 ) -> Option<bool> {
@@ -1811,7 +1811,7 @@ pub(crate) fn the_bool_a_trait_has(
 
 pub(crate) fn direct_members(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -2074,7 +2074,7 @@ pub(crate) fn a_class_nested_in_another(scopes: &ScopeTree, class: &str) -> Opti
 /// What is still left out is a member with **no** name at all, which a fact now has only where the source has no
 /// spelling to read.
 pub(crate) fn recorded_names<'a>(
-    index: &'a ProjectIndex,
+    index: &'a dyn TypeIndex,
     members: &'a [ProjectMember],
 ) -> impl Iterator<Item = String> + 'a {
     members
@@ -2096,7 +2096,7 @@ pub(crate) fn recorded_names<'a>(
 /// A member with no recorded name is skipped for the same reason it takes no part in hiding — see
 /// [`recorded_names`] — and skipping it is the conservative direction: claiming two declarations are one contested
 /// name would be a definite statement about a name this layer cannot read.
-pub(crate) fn mark_ambiguity(index: &ProjectIndex, members: &mut [ProjectMember]) {
+pub(crate) fn mark_ambiguity(index: &dyn TypeIndex, members: &mut [ProjectMember]) {
     let mut declaring: HashMap<String, HashSet<String>> = HashMap::new();
 
     for member in members

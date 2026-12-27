@@ -639,7 +639,7 @@ impl ProjectDefinition {
     /// [`Binding`]: crate::Binding
     /// [`ScopeTree::declares_a_local`]: crate::ScopeTree::declares_a_local
     pub fn from_binding(
-        index: &ProjectIndex,
+        index: &dyn TypeIndex,
         path: &Path,
         binding: Binding,
         scope: Option<String>,

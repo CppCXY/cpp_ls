@@ -15,6 +15,7 @@ use crate::ScopeKind;
 use crate::ScopeTree;
 use crate::completion;
 use crate::file;
+use crate::index::params::ParameterFact;
 use crate::index::types::{ComputedType, QualifiedType};
 use crate::sema;
 use crate::sema::types::TypeSubstitutions;
@@ -54,7 +55,7 @@ pub(crate) const MAX_TYPE_DEPTH: usize = 24;
 /// **The computed type of a fact**, from its stored handle or its synthetic computed value. This is the one reader
 /// the inference engine uses: the fact's type is materialized once (no spelling, no store write), and there is no
 /// conversion because [`ComputedType`] is the only type definition.
-pub(crate) fn the_type_of_a_fact(index: &ProjectIndex, fact: &DeclFact) -> Option<ComputedType> {
+pub(crate) fn the_type_of_a_fact(index: &dyn TypeIndex, fact: &DeclFact) -> Option<ComputedType> {
     index.computed_type_of(fact)
 }
 
@@ -112,7 +113,7 @@ pub(crate) fn new_expression_allocates(expression: &CppSyntaxNode) -> Option<Str
 /// now a parameter ([`type_of_expression_memoed`]), so every recursive question hits it; a caller with many questions
 /// to ask — [`crate::sema::model::SemanticModel`] — passes one map for the whole request.
 pub(crate) fn type_of_expression(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -255,11 +256,224 @@ fn a_pair_component(class: &str, member: &str, arguments: &[ComputedType]) -> Op
     }
 }
 
+/// **The read-only index surface the type-inference helpers ask.** Implemented by [`ProjectIndex`] for the
+/// Session path; a snapshot implementation lets the same helpers run on published Salsa inputs without the
+/// hashed host lock. The methods mirror the inherent `ProjectIndex` methods one-for-one today.
+pub trait TypeIndex {
+    fn member_name(&self, member: &ProjectMember) -> String;
+    fn files_declaring(&self, name: &str, visible_from: &Path) -> Vec<VisibleDeclaration>;
+    fn definition(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinition>;
+    fn type_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr>;
+    fn definition_fact(&self, definition: &ProjectDefinition) -> Option<DeclFact>;
+    fn definitions(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinitions>;
+    fn computed_type_of(&self, fact: &DeclFact) -> Option<ComputedType>;
+    fn member_fact(&self, member: &ProjectMember) -> Option<DeclFact>;
+    fn template_parameters_for(
+        &self,
+        class: &str,
+        visible_from: &Path,
+        arguments: &[String],
+    ) -> Vec<String>;
+    fn definition_path(&self, definition: &ProjectDefinition) -> Option<PathBuf>;
+    fn parameter_type(&self, parameter: &ParameterFact) -> Option<ComputedType>;
+    fn template_parameter_defaults_for(
+        &self,
+        class: &str,
+        visible_from: &Path,
+        arguments: &[String],
+    ) -> Vec<String>;
+    fn fact_ref_matching(&self, path: &Path, fact: &DeclFact) -> Option<FactRef>;
+    fn summary(&self, path: &Path) -> Option<Arc<FileSummary>>;
+    fn member_kind(&self, member: &ProjectMember) -> Option<DeclKind>;
+    fn parameter_facts_of(&self, file: &Path, fact: &DeclFact) -> Arc<[ParameterFact]>;
+    fn member_path(&self, member: &ProjectMember) -> Option<PathBuf>;
+    fn member_display_fact(&self, member: &ProjectMember) -> Option<DeclFact>;
+    fn member_computed_type(&self, member: &ProjectMember) -> Option<ComputedType>;
+    fn intern_a_view_fact(
+        &self,
+        path: &Path,
+        fact: DeclFact,
+        parameters: Box<[ParameterFact]>,
+    ) -> FactRef;
+    fn declarations_in_reachable(
+        &self,
+        scope: &str,
+        visible_from: &Path,
+    ) -> Vec<VisibleDeclaration>;
+    fn fact(&self, reference: FactRef) -> Option<DeclFact>;
+    fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(DeclFact, PathBuf)>;
+    fn member_type_spelling(&self, member: &ProjectMember) -> Option<String>;
+    fn scope_names_a_class(&self, scope: &str, visible_from: &Path) -> bool;
+    fn returns_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr>;
+    fn computed_returns_of(&self, fact: &DeclFact) -> Option<ComputedType>;
+    fn parameter_types_of(&self, file: &Path, fact: &DeclFact) -> Vec<ComputedType>;
+    fn template_parameters_of(&self, class: &str, visible_from: &Path) -> Vec<String>;
+    fn definitions_in_scope(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinitions>;
+    fn every_fact_named(&self, name: &str) -> Vec<(PathBuf, DeclFact)>;
+    fn member_parameter_list(&self, member: &ProjectMember) -> Option<String>;
+    fn member_returns_spelling(&self, member: &ProjectMember) -> Option<String>;
+    fn member_modifiers(&self, member: &ProjectMember) -> Option<DeclModifiers>;
+    fn macro_definition(
+        &self,
+        name: &str,
+        visible_from: &Path,
+        offset: usize,
+    ) -> Known<ProjectMacro>;
+    fn path_of(&self, file: FileId) -> Option<PathBuf>;
+    fn compiler_builtin(
+        &self,
+        name: &str,
+        argument_count: Option<usize>,
+    ) -> Option<&'static index::builtins::BuiltinFunction>;
+}
+
+impl TypeIndex for ProjectIndex {
+    fn member_name(&self, member: &ProjectMember) -> String {
+        ProjectIndex::member_name(self, member)
+    }
+    fn files_declaring(&self, name: &str, visible_from: &Path) -> Vec<VisibleDeclaration> {
+        ProjectIndex::files_declaring(self, name, visible_from)
+    }
+    fn definition(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinition> {
+        ProjectIndex::definition(self, name, visible_from)
+    }
+    fn type_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr> {
+        ProjectIndex::type_spelling_of(self, fact)
+    }
+    fn definition_fact(&self, definition: &ProjectDefinition) -> Option<DeclFact> {
+        ProjectIndex::definition_fact(self, definition)
+    }
+    fn definitions(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinitions> {
+        ProjectIndex::definitions(self, name, visible_from)
+    }
+    fn computed_type_of(&self, fact: &DeclFact) -> Option<ComputedType> {
+        ProjectIndex::computed_type_of(self, fact)
+    }
+    fn member_fact(&self, member: &ProjectMember) -> Option<DeclFact> {
+        ProjectIndex::member_fact(self, member)
+    }
+    fn template_parameters_for(
+        &self,
+        class: &str,
+        visible_from: &Path,
+        arguments: &[String],
+    ) -> Vec<String> {
+        ProjectIndex::template_parameters_for(self, class, visible_from, arguments)
+    }
+    fn definition_path(&self, definition: &ProjectDefinition) -> Option<PathBuf> {
+        ProjectIndex::definition_path(self, definition)
+    }
+    fn parameter_type(&self, parameter: &ParameterFact) -> Option<ComputedType> {
+        ProjectIndex::parameter_type(self, parameter)
+    }
+    fn template_parameter_defaults_for(
+        &self,
+        class: &str,
+        visible_from: &Path,
+        arguments: &[String],
+    ) -> Vec<String> {
+        ProjectIndex::template_parameter_defaults_for(self, class, visible_from, arguments)
+    }
+    fn fact_ref_matching(&self, path: &Path, fact: &DeclFact) -> Option<FactRef> {
+        ProjectIndex::fact_ref_matching(self, path, fact)
+    }
+    fn summary(&self, path: &Path) -> Option<Arc<FileSummary>> {
+        ProjectIndex::summary(self, path)
+    }
+    fn member_kind(&self, member: &ProjectMember) -> Option<DeclKind> {
+        ProjectIndex::member_kind(self, member)
+    }
+    fn parameter_facts_of(&self, file: &Path, fact: &DeclFact) -> Arc<[ParameterFact]> {
+        ProjectIndex::parameter_facts_of(self, file, fact)
+    }
+    fn member_path(&self, member: &ProjectMember) -> Option<PathBuf> {
+        ProjectIndex::member_path(self, member)
+    }
+    fn member_display_fact(&self, member: &ProjectMember) -> Option<DeclFact> {
+        ProjectIndex::member_display_fact(self, member)
+    }
+    fn member_computed_type(&self, member: &ProjectMember) -> Option<ComputedType> {
+        ProjectIndex::member_computed_type(self, member)
+    }
+    fn intern_a_view_fact(
+        &self,
+        path: &Path,
+        fact: DeclFact,
+        parameters: Box<[ParameterFact]>,
+    ) -> FactRef {
+        ProjectIndex::intern_a_view_fact(self, path, fact, parameters)
+    }
+    fn declarations_in_reachable(
+        &self,
+        scope: &str,
+        visible_from: &Path,
+    ) -> Vec<VisibleDeclaration> {
+        ProjectIndex::declarations_in_reachable(self, scope, visible_from)
+    }
+    fn fact(&self, reference: FactRef) -> Option<DeclFact> {
+        ProjectIndex::fact(self, reference)
+    }
+    fn definition_parts(&self, definition: &ProjectDefinition) -> Option<(DeclFact, PathBuf)> {
+        ProjectIndex::definition_parts(self, definition)
+    }
+    fn member_type_spelling(&self, member: &ProjectMember) -> Option<String> {
+        ProjectIndex::member_type_spelling(self, member)
+    }
+    fn scope_names_a_class(&self, scope: &str, visible_from: &Path) -> bool {
+        ProjectIndex::scope_names_a_class(self, scope, visible_from)
+    }
+    fn returns_spelling_of(&self, fact: &DeclFact) -> Option<smol_str::SmolStr> {
+        ProjectIndex::returns_spelling_of(self, fact)
+    }
+    fn computed_returns_of(&self, fact: &DeclFact) -> Option<ComputedType> {
+        ProjectIndex::computed_returns_of(self, fact)
+    }
+    fn parameter_types_of(&self, file: &Path, fact: &DeclFact) -> Vec<ComputedType> {
+        ProjectIndex::parameter_types_of(self, file, fact)
+    }
+    fn template_parameters_of(&self, class: &str, visible_from: &Path) -> Vec<String> {
+        ProjectIndex::template_parameters_of(self, class, visible_from)
+    }
+    fn definitions_in_scope(&self, name: &str, visible_from: &Path) -> Known<ProjectDefinitions> {
+        ProjectIndex::definitions_in_scope(self, name, visible_from)
+    }
+    fn every_fact_named(&self, name: &str) -> Vec<(PathBuf, DeclFact)> {
+        ProjectIndex::every_fact_named(self, name)
+    }
+    fn member_parameter_list(&self, member: &ProjectMember) -> Option<String> {
+        ProjectIndex::member_parameter_list(self, member)
+    }
+    fn member_returns_spelling(&self, member: &ProjectMember) -> Option<String> {
+        ProjectIndex::member_returns_spelling(self, member)
+    }
+    fn member_modifiers(&self, member: &ProjectMember) -> Option<DeclModifiers> {
+        ProjectIndex::member_modifiers(self, member)
+    }
+    fn macro_definition(
+        &self,
+        name: &str,
+        visible_from: &Path,
+        offset: usize,
+    ) -> Known<ProjectMacro> {
+        ProjectIndex::macro_definition(self, name, visible_from, offset)
+    }
+    fn path_of(&self, file: FileId) -> Option<PathBuf> {
+        ProjectIndex::path_of(self, file)
+    }
+    fn compiler_builtin(
+        &self,
+        name: &str,
+        argument_count: Option<usize>,
+    ) -> Option<&'static index::builtins::BuiltinFunction> {
+        ProjectIndex::compiler_builtin(self, name, argument_count)
+    }
+}
+
 /// [`type_of_expression`] with the caller's memo — no new map, and every question asked below shares it.
 pub(crate) fn type_of_expression_memoed(
     memo: &TypeMemo,
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -310,7 +524,7 @@ pub(crate) fn type_of_expression_memoed(
 pub(crate) fn type_of_expression_inner(
     memo: &TypeMemo,
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -1649,7 +1863,7 @@ pub(crate) fn type_of_expression_inner(
 /// name* — see [`DeclFact::returns`]), or when two candidates spell the type differently. A disagreement is
 /// exactly what `Ambiguous` was about, so it is not resolved here.
 pub(crate) fn agreeing_type(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     path: &Path,
     name: &str,
 ) -> Option<(DeclFact, PathBuf)> {
@@ -1701,7 +1915,7 @@ pub(crate) fn agreeing_type(
 /// reason it exists: a name written inside a namespace is spelled without that namespace, and a lookup that stopped
 /// at the spelling found `std::_Tree` neither as a base of `std::map` nor as the class of `std::cin`.
 pub(crate) fn declared_class(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &Path,
     class: &str,
 ) -> Option<String> {
@@ -1829,7 +2043,7 @@ pub(crate) fn binary_operands_of(
 fn the_view_a_pipeline_names(
     memo: &TypeMemo,
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -1980,7 +2194,7 @@ fn is_a_view_spelling(written: &str) -> bool {
 /// never "the program has no answer".
 pub(crate) fn operator_returns_of(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -2007,7 +2221,7 @@ pub(crate) fn operator_returns_of(
 /// they stand for. See [`deduced_returns_of_the_member`].
 pub(crate) fn operator_returns_of_with_arguments(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
@@ -2485,7 +2699,7 @@ fn the_class_bindings(
 #[allow(clippy::too_many_arguments)]
 fn the_members_return(
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -2542,7 +2756,7 @@ fn a_facts_parameter_count(fact: &DeclFact) -> Option<usize> {
 #[allow(clippy::too_many_arguments)]
 fn a_member_with_that_arity(
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -2764,7 +2978,7 @@ pub(crate) fn a_bare_type_and_its_operators(written: &str) -> Option<(&str, Stri
 /// back — the substitution along the clause is the type layer's own.
 pub(crate) fn a_base_operators_return(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -2867,7 +3081,7 @@ fn with_the_operators(target: ComputedType, suffix: &str) -> ComputedType {
 /// **The substitution that reaches `wanted` from `class` along the base clauses** — its template parameters and their
 /// arguments, composed one level at a time.
 pub(crate) fn the_arguments_of_a_base(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -3091,7 +3305,7 @@ impl NamedDeclaration {
     /// [`DeclFact::type_of`] documents.
     pub(crate) fn type_of(
         &self,
-        index: &ProjectIndex,
+        index: &dyn TypeIndex,
         root: &CppSyntaxNode,
         scopes: &ScopeTree,
     ) -> Option<ComputedType> {
@@ -3200,7 +3414,7 @@ impl NamedDeclaration {
     pub(crate) fn what_a_call_has(
         &self,
         shapes: &sema::declarations::ShapeTable,
-        index: &ProjectIndex,
+        index: &dyn TypeIndex,
         declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
         scopes: &ScopeTree,
         root: &CppSyntaxNode,
@@ -3425,7 +3639,7 @@ impl NamedDeclaration {
     pub(crate) fn parameters_of(
         &self,
         shapes: &sema::declarations::ShapeTable,
-        index: &ProjectIndex,
+        index: &dyn TypeIndex,
         _scopes: &ScopeTree,
         root: &CppSyntaxNode,
         _path: &Path,
@@ -3459,7 +3673,7 @@ impl NamedDeclaration {
     pub(crate) fn parameter_defaults_of(
         &self,
         shapes: &sema::declarations::ShapeTable,
-        _index: &ProjectIndex,
+        _index: &dyn TypeIndex,
         root: &CppSyntaxNode,
     ) -> Vec<String> {
         match self {
@@ -3536,7 +3750,7 @@ impl NamedDeclaration {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn finish_a_nested_name(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -3669,7 +3883,7 @@ pub(crate) fn finish_a_nested_name(
 /// Every candidate must be a namespace: `std` is one, and `std::string` is not (`definitions` answers the alias, whose
 /// kind is not `Namespace`). An empty or unknown answer is **not** a namespace — a name the index cannot place must not
 /// be rewritten, but it must not stop a walk either, and `false` is the answer that leaves the decision where it was.
-pub(crate) fn names_a_namespace(index: &ProjectIndex, path: &Path, spelling: &str) -> bool {
+pub(crate) fn names_a_namespace(index: &dyn TypeIndex, path: &Path, spelling: &str) -> bool {
     index
         .definitions(spelling, path)
         .value()
@@ -3723,7 +3937,7 @@ pub(crate) fn the_head_and_the_member_of(nested: &str) -> Option<(&str, &str)> {
 /// question this asks first.
 pub(crate) fn a_trait_alias_resolved(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -3802,7 +4016,7 @@ pub(crate) fn a_trait_alias_resolved(
 /// * **a chain longer than [`MAX_TYPE_DEPTH`]** — see the guard in [`type_of_expression`].
 pub(crate) fn declared_type(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,

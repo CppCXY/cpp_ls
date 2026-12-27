@@ -35,7 +35,7 @@ use std::sync::Arc;
 /// with a different source of arguments.
 pub(crate) fn substituted_at_the_use(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -99,7 +99,7 @@ pub(crate) fn folded_for_matching(argument: &str) -> String {
 /// — `template <class _Ty> using ptr = _Ty*;` — is not a member of anything, and that case is answered by the caller
 /// parsing the substituted spelling; the member name is empty then, which is how it says so.
 pub(crate) fn the_alias_behind(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &Path,
     written: &str,
 ) -> Option<(String, String)> {
@@ -155,7 +155,7 @@ pub(crate) fn the_alias_behind(
 /// `DeclFact::parameters` is the class's parameter names, recorded by `declared_template_parameters_with` when the
 /// fact was built, so the answer needs no reader at all — and `SemanticModel` and `Session` cannot disagree about it.
 pub fn substituted_members(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     from: &Path,
     class: &str,
     listed: Known<MemberList>,
@@ -165,7 +165,7 @@ pub fn substituted_members(
 
 /// **The computation-layer entry**: the class and its arguments are already structured, so no spelling is split.
 pub(crate) fn substituted_members_for(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     from: &Path,
     class: &ComputedType,
     listed: Known<MemberList>,
@@ -178,7 +178,7 @@ pub(crate) fn substituted_members_for(
 }
 
 fn substituted_members_with(
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     from: &Path,
     class: &str,
     prepared_arguments: Option<&[String]>,
@@ -639,7 +639,7 @@ pub(crate) fn lists_usable_parameter_names<N: AsRef<str>>(names: &[N]) -> bool {
 /// the step this walk needs: one level of alias, then the same question.
 pub(crate) fn an_element_type_through_the_members(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -830,7 +830,7 @@ pub(crate) fn names_define_static_array(callee: &CppSyntaxNode) -> bool {
 /// same substitution a written return type goes through.
 pub(crate) fn the_return_the_body_gives_back(
     memo: &TypeMemo,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     declaring: &mut dyn FnMut(&Path) -> Option<FileView>,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,

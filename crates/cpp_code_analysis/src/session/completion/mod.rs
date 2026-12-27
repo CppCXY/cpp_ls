@@ -815,7 +815,7 @@ pub fn why_no_members(
 /// **Bounded.** A class whose `operator->` returns itself (a proxy) is a loop, and four hops is past every real chain
 /// measured: `shared_ptr<T>` is two, a `unique_ptr` is two, a container iterator is two.
 pub(crate) fn the_class_after_the_operator(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -840,7 +840,7 @@ pub(crate) fn the_class_after_the_operator(
 /// arrow reaches is `Duo<int, double>`, and a card built from the bare `Duo` shows the class template's letters
 /// (`B second`). Measured on the card for `it->second` in `CodeFormatServer/src/LSP/LSP.cpp`'s file.
 pub(crate) fn the_type_after_the_operator(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -983,7 +983,7 @@ pub(crate) fn the_type_after_the_operator(
 /// the walk reached the primary template's parameters and answered `_Ty` unsubstituted, which then pointed the arrow at
 /// a class called `_Ty`.
 fn the_element_type_pointed_at(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
@@ -1038,7 +1038,7 @@ fn the_element_type_pointed_at(
 /// The list is cached by the index, and the walk for a class with no declaration answers immediately, so this is a
 /// hash lookup in the common case.
 fn leads_to_members(
-    index: &ProjectIndex,
+    index: &dyn crate::index::project::TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,

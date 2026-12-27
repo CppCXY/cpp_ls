@@ -41,7 +41,7 @@ use cpp_parser::CppSyntaxNode;
 /// reading a member's body for a deduced return needs.
 pub(crate) fn member_candidates(
     shapes: &sema::declarations::ShapeTable,
-    index: &ProjectIndex,
+    index: &dyn TypeIndex,
     scopes: &ScopeTree,
     root: &CppSyntaxNode,
     path: &Path,
