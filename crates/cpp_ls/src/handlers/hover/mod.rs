@@ -150,10 +150,16 @@ pub async fn on_hover(
             let id = snapshot.file_id_for_path(&path)?;
             let written = snapshot.written_file(id)?;
             let in_the_file = file_offset_at_position_in_written(&written.tokens, position)?;
-            let Known::Yes(header) = snapshot.header_at(&view, in_the_file)? else {
-                return None;
-            };
-            Some(markdown(header_markdown(&header)))
+            if let Known::Yes(header) = snapshot.header_at(&view, in_the_file)? {
+                return Some(markdown(header_markdown(&header)));
+            }
+            // Two more early hover branches are pure views of the file: an attribute (`[[maybe_unused]]`) and a
+            // module declaration's name. They read no Session state, so answer them from the snapshot too.
+            let reading = view.reading_offset_of(in_the_file)?;
+            if let Some(found) = the_attribute_at(&view, reading) {
+                return Some(markdown(found));
+            }
+            module_declaration_hover(&view, reading)
         })
         .await;
     match include_answer {
