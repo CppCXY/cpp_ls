@@ -2042,6 +2042,7 @@ pub mod semantic;
 pub mod signature;
 mod units;
 mod views;
+pub use views::{PreparedView, ViewParseInput};
 
 pub use file_context::{
     FileContext, FileContextCompiler, FileContextHeader, FileContextIncludePath,

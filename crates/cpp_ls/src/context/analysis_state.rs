@@ -369,6 +369,32 @@ impl AnalysisState {
         self.prepare(path).await
     }
 
+    /// **Parse a file's rendering view away from the session's read lock.** The input capture and cache insertion are
+    /// short read-lock sections; the parse itself runs on the compute pool. A second completion on the same view
+    /// finds it cached and does no work. If the rendering is not ready the query falls back to its existing path.
+    pub async fn warm_view(&self, path: &std::path::Path) -> bool {
+        let target = path.to_path_buf();
+        let Some(input) = self
+            .run_blocking("gather a view", move |session| {
+                session.view_parse_input(&target)
+            })
+            .await
+        else {
+            return false;
+        };
+        let prepared = self
+            .compute
+            .run(Priority::Interactive, move || input.parse())
+            .await;
+        let remembered = self
+            .run_blocking("remember a parsed view", move |session| {
+                session.remember_prepared_view(prepared);
+                Some(())
+            })
+            .await;
+        remembered.is_some()
+    }
+
     /// **A completion whose semantics were read from the current buffer's rendering**, in the file's coordinates.
     ///
     /// The editable view is taken for the position and the replace range; the rendering is built for the same text
@@ -950,6 +976,15 @@ impl AnalysisState {
     /// against the raw header summary. This is the first request path on the new loader.
     pub async fn ensure_members(&self, path: &std::path::Path) {
         let path = path.to_path_buf();
+        // **The ordinary completion takes no write lock.** Once the file's summary is current and any external
+        // module program is read, the member artifacts exist; the workspace plan would only re-run `index_one` for
+        // the same file. Only a missing artifact needs the writer.
+        if self
+            .with_snapshot(|session| session.members_are_ready(&path))
+            .unwrap_or(false)
+        {
+            return;
+        }
         self.update_session("ensure a member query's artifacts", move |session| {
             let module = session
                 .external_module_interfaces_for(&path)
@@ -1260,31 +1295,56 @@ impl AnalysisState {
         R: Send + 'static,
         F: FnOnce(&Session<DiskFiles>) -> Option<R> + Send + 'static,
     {
+        self.run_blocking_until(label, None, f).await
+    }
+
+    /// **Run a query unless its token was cancelled before it could take the session lock.** The cancellation check
+    /// is at the start of the compute job and again after the read lock is acquired; a request that was superseded
+    /// while still queued therefore costs neither a lock wait nor the query. A running query is still not preempted.
+    async fn run_blocking_until<R, F>(
+        &self,
+        label: &'static str,
+        cancel: Option<tokio_util::sync::CancellationToken>,
+        f: F,
+    ) -> Option<R>
+    where
+        R: Send + 'static,
+        F: FnOnce(&Session<DiskFiles>) -> Option<R> + Send + 'static,
+    {
         let started = Instant::now();
         let inner = self.inner.clone();
         let submitted = Instant::now();
 
         let job = self.compute.run(Priority::Interactive, move || {
+            let cancelled = || cancel.as_ref().is_some_and(|token| token.is_cancelled());
+            if cancelled() {
+                return None;
+            }
             let queued = submitted.elapsed().as_millis() as u64;
             let locked = Instant::now();
             let session = inner
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let waited_for_the_session = locked.elapsed().as_millis() as u64;
+            if cancelled() {
+                return None;
+            }
 
             let ran = Instant::now();
             // `?` cannot be used here — the closure answers with the timings as well — so `None` is threaded by hand:
             // "no session has been opened" is the one thing the caller distinguishes, and it is the same answer
             // whether the session was missing or the query declined.
             let answer = session.as_ref().and_then(f);
-            (
+            Some((
                 queued,
                 waited_for_the_session,
                 ran.elapsed().as_millis() as u64,
                 answer,
-            )
+            ))
         });
-        let (queued, waited_for_the_session, ran, answer) = job.await;
+        let Some((queued, waited_for_the_session, ran, answer)) = job.await else {
+            return None;
+        };
 
         let took = started.elapsed().as_millis() as u64;
         if took > QUERY_BUDGET.as_millis() as u64 {
@@ -1313,6 +1373,29 @@ impl AnalysisState {
     {
         match self.run_blocking("a query", f).await {
             Some(value) => RequestOutcome::Ready(value),
+            None => RequestOutcome::Missing,
+        }
+    }
+
+    /// [`AnalysisState::query_blocking`] for a request with a cancellation token. A job that was cancelled while
+    /// queued checks the token before taking the session read lock and exits without touching the analysis.
+    pub(crate) async fn query_blocking_until<R, F>(
+        &self,
+        cancel: &tokio_util::sync::CancellationToken,
+        f: F,
+    ) -> RequestOutcome<R>
+    where
+        R: Send + 'static,
+        F: FnOnce(&Session<DiskFiles>) -> Option<R> + Send + 'static,
+    {
+        match self
+            .run_blocking_until("a query", Some(cancel.clone()), f)
+            .await
+        {
+            Some(value) => RequestOutcome::Ready(value),
+            None if cancel.is_cancelled() => {
+                RequestOutcome::Cancelled(crate::context::CancelSource::Client)
+            }
             None => RequestOutcome::Missing,
         }
     }
@@ -1990,6 +2073,114 @@ mod tests {
             Some(42),
         );
         assert_eq!(update.await.unwrap(), 7);
+    }
+
+    /// **A completion with current member artifacts does not queue behind a writer.** `ensure_members` used to run
+    /// an `index_one` through `update_session` on every request, even when the summary and every module program it
+    /// needed were already in the session. Holding the writer turn makes the old path time out and the read-only
+    /// path return.
+    #[tokio::test]
+    async fn ensuring_members_of_an_indexed_file_does_not_take_the_writer() {
+        let state = AnalysisState::new();
+        let root = std::env::temp_dir().join("cppls-analysis-state-tests");
+        opened(&state, &root).await;
+        state
+            .files()
+            .overlay
+            .open("/p/main.cpp", "struct Member { int value; };\n");
+        state
+            .update_session("a test's index pass", |session| {
+                session.add_project_files([PathBuf::from("/p/main.cpp")]);
+                session.index_everything();
+            })
+            .await;
+
+        let held = state.writers.clone().lock_owned().await;
+        let done = tokio::time::timeout(
+            Duration::from_secs(2),
+            state.ensure_members(std::path::Path::new("/p/main.cpp")),
+        )
+        .await;
+        drop(held);
+        assert!(
+            done.is_ok(),
+            "an indexed file whose member artifacts are ready must not need the writer"
+        );
+    }
+
+    /// **A view parsed off the session lock is published for the query.** Holding the writer turn proves the parse
+    /// does not need it; the second call observes the cache and does no parse.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_view_parsed_outside_the_writer_is_published() {
+        let state = AnalysisState::pooled();
+        let root = std::env::temp_dir().join("cppls-analysis-state-tests");
+        opened(&state, &root).await;
+        let path = std::path::Path::new("/p/main.cpp");
+        state.files().overlay.open(
+            "/p/main.cpp",
+            "struct Member { int value; };\nvoid f() { Member m; }\n",
+        );
+        assert!(
+            state.prepare_for_a_diagnostic(path).await,
+            "the fixture needs a cooked rendering"
+        );
+
+        let held = state.writers.clone().lock_owned().await;
+        let warmed = tokio::time::timeout(Duration::from_secs(5), state.warm_view(path)).await;
+        drop(held);
+        assert!(
+            warmed.expect("the warm parse must not wait for the writer turn"),
+            "the first warm parse publishes a view"
+        );
+        assert!(
+            state
+                .with_snapshot(|session| session
+                    .file_id(path)
+                    .and_then(|id| session.view_of(id))
+                    .is_some())
+                .unwrap_or(false),
+            "the query sees the published view"
+        );
+        assert!(
+            !state.warm_view(path).await,
+            "a cached view has nothing left to warm"
+        );
+    }
+
+    /// **A query cancelled before it reaches the lock exits without waiting for it.** The write guard is held by a
+    /// blocking thread; a live query would wait there, while the token-aware query answers immediately.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_queued_query_does_not_wait_for_the_session_lock() {
+        use crate::context::CancelSource;
+
+        let state = AnalysisState::pooled();
+        let root = std::env::temp_dir().join("cppls-analysis-state-tests");
+        opened(&state, &root).await;
+
+        let inner = state.inner.clone();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder = tokio::task::spawn_blocking(move || {
+            let _guard = inner.write().unwrap();
+            entered_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        });
+        entered_rx.await.unwrap();
+
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            state.query_blocking_until(&token, |_| Some(1u32)),
+        )
+        .await;
+
+        release_tx.send(()).unwrap();
+        holder.await.unwrap();
+        assert!(
+            matches!(outcome, Ok(RequestOutcome::Cancelled(CancelSource::Client))),
+            "a queued query cancelled before the lock must not wait for the session: {outcome:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

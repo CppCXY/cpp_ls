@@ -58,10 +58,11 @@ where
 
     let started = std::time::Instant::now();
     let worker_token = cancel_token.clone();
+    let query_token = cancel_token.clone();
     let outcome = tokio::select! {
         biased;
         _ = cancel_token.cancelled() => RequestOutcome::Cancelled(CancelSource::Client),
-        outcome = analysis.query_blocking(move |session| {
+        outcome = analysis.query_blocking_until(&query_token, move |session| {
             if worker_token.is_cancelled() {
                 None
             } else {

@@ -113,6 +113,17 @@ pub async fn on_completion(
         None => Readiness::Ready,
     };
 
+    // **The rendering's parse happens here, not under the query's read lock.** The view is a pure function of the
+    // rendering and its configuration; `warm_view` captures those under a short read, parses on the compute pool,
+    // and publishes the `ParsedView` under another short read. The completion below then finds a cache hit instead
+    // of holding the shared session for 100 ms of parsing. If no rendering is ready this is a no-op and the old
+    // on-demand path still answers.
+    if let Some(path) = requested_path.as_ref()
+        && !cancel_token.is_cancelled()
+    {
+        let _ = context.analysis().warm_view(path).await;
+    }
+
     // **The reading a semantic answer comes from.** The file's own view keeps the positions and the prefix; the
     // rendering owns bindings, types and members. Asking for the current buffer's rendering here is what makes a
     // macro-declared local (`kvec_t(int64_t) ids`) visible on the **first** completion after an edit, instead of

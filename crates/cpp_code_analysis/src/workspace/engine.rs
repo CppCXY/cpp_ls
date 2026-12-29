@@ -116,9 +116,25 @@ impl ArtifactExecutor for SessionExecutor<'_> {
 }
 
 impl Session<DiskFiles> {
+    /// **Whether a member query's artifacts are already in the session.** The common completion asks this while
+    /// holding only the read lock: a summary is all a file with no external module import needs, and a program
+    /// already read is the module artifact.
+    pub fn members_are_ready(&self, file: &Path) -> bool {
+        if self.index().summary(file).is_none() {
+            return false;
+        }
+        match self.external_module_interfaces_for(file).into_iter().next() {
+            None => true,
+            Some(module) => self.index().the_program_that_read(&module).is_some(),
+        }
+    }
+
     /// **Load what a member query needs through the new graph.** The caller names the import's interface unit when
     /// there is one; the graph then treats the program read as a dependency, not as an optional background step.
     pub fn ensure_members(&mut self, file: &Path, module_interface: Option<PathBuf>) -> LoadReport {
+        if self.members_are_ready(file) {
+            return LoadReport::default();
+        }
         // **A program already read is the artifact.** Without this check every completion would re-read the module,
         // because the new `Workspace` is a request-scoped plan rather than another global queue.
         if module_interface

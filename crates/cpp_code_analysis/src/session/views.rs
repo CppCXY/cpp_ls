@@ -49,6 +49,38 @@ impl InactiveRegions {
     }
 }
 
+/// **The inputs of one rendering parse, captured under the Session lock.** The parse itself runs on a compute
+/// worker, with no session lock; the resulting [`PreparedView`] is published by the next short read lock.
+pub struct ViewParseInput {
+    key: ViewKey,
+    file: VfsFile,
+    rendered: Arc<preprocess::cooked::RenderedCooked>,
+    config: Arc<PerFileConfig>,
+}
+
+impl ViewParseInput {
+    /// Lex and parse the captured rendering. This is the expensive half of `Session::view`; it touches no Session
+    /// state, so a caller can run it outside the read lock the query itself needs.
+    pub fn parse(self) -> PreparedView {
+        let view = FileView::parse_rendering_in(&self.file, &self.rendered, &self.config.config);
+        let weight = a_view_weighs(&view);
+        let parsed = view.into_parsed();
+        PreparedView {
+            key: self.key,
+            parsed,
+            weight,
+        }
+    }
+}
+
+/// **A parsed view ready to be put in the session cache.** `ParsedView` is `Send`, so this is what crosses from
+/// the compute worker back to the short read-lock publication.
+pub struct PreparedView {
+    key: ViewKey,
+    parsed: ParsedView,
+    weight: usize,
+}
+
 impl<F: FileProvider + Clone> Session<F> {
     /// **The file's own tokens — the reading that means nothing and is for positions.**
     ///
@@ -246,6 +278,60 @@ impl<F: FileProvider + Clone> Session<F> {
                 self.ask_for_a_rendering(&file.path, &file.text);
                 None
             }
+        }
+    }
+
+    /// **The inputs for a view of `path`, or `None` when it is already cached or its rendering is not ready.**
+    /// This is `view_of` without the parse. A caller can take the input under a read lock, parse on the compute pool,
+    /// and publish it through [`Session::remember_prepared_view`] before running its query. A missing rendering is
+    /// asked for exactly as `view_of` would ask; a present cache entry means there is nothing to warm.
+    pub fn view_parse_input(&self, path: impl AsRef<Path>) -> Option<ViewParseInput> {
+        self.view_parse_input_of(self.file_id(path)?)
+    }
+
+    /// [`Session::view_parse_input`] for a caller that already has the [`FileId`].
+    pub fn view_parse_input_of(&self, id: FileId) -> Option<ViewParseInput> {
+        let file = self.vfs.get_ref(id)?;
+        match self.known_rendering_of(&file.path, &file.text) {
+            Some(rendered) => {
+                let config = self.config_for_file(&file.path);
+                let key = ViewKey {
+                    path: file.path.clone(),
+                    rendering: Some(RenderingId(Arc::clone(&rendered))),
+                    text: 0,
+                    id: file.id,
+                    family: config.family,
+                    language: Some(config.language),
+                    open: file.open,
+                    environment: None,
+                };
+                if self.a_view_already_parsed(&key).is_some() {
+                    return None;
+                }
+                Some(ViewParseInput {
+                    key,
+                    file: file.clone(),
+                    rendered,
+                    config,
+                })
+            }
+            None => {
+                self.ask_for_a_rendering(&file.path, &file.text);
+                None
+            }
+        }
+    }
+
+    /// **Publish a parse made outside the session lock.** The key was captured with the inputs, so a parse of an
+    /// older rendering is filed under that rendering and can never serve a newer one as a stale hit.
+    pub fn remember_prepared_view(&self, prepared: PreparedView) {
+        let PreparedView {
+            key,
+            parsed,
+            weight,
+        } = prepared;
+        if let Ok(mut known) = self.the_view_cache(&key).lock() {
+            known.insert(key, Arc::new(parsed), weight);
         }
     }
 
