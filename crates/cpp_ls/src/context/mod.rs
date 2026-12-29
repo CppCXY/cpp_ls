@@ -212,8 +212,13 @@ impl ServerContext {
                     ErrorCode::ContentModified as i32,
                     "document changed while the request was running".to_string(),
                 ),
-                Err(_) => {
-                    log::error!("request {req_id:?} panicked");
+                Err(payload) => {
+                    let message = payload
+                        .downcast_ref::<&str>()
+                        .map(|message| (*message).to_string())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "<non-string panic payload>".to_string());
+                    log::error!("request {req_id:?} panicked: {message}");
                     Response::new_err(
                         req_id.clone(),
                         ErrorCode::InternalError as i32,

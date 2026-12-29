@@ -35,6 +35,11 @@ use place::Place;
 use project::ProjectArgs;
 use questions::{Answer, FactFilters};
 
+use mimalloc::MiMalloc;
+
+#[global_allocator]
+static GLOBAL: MiMalloc = MiMalloc;
+
 /// **The protocol's version.** A consumer may key its parsing on it; it moves when the envelope's shape does, not when
 /// a command is added.
 pub const SCHEMA: u32 = 1;

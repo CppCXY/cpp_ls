@@ -24,6 +24,7 @@ description = "Ask the C++ analysis one question, as JSON, for a program rather 
 cpp_parser.workspace = true
 cpp_code_analysis.workspace = true
 cpp_ls.workspace = true
+mimalloc.workspace = true
 
 clap.workspace = true
 serde_json.workspace = true

@@ -1,7 +1,7 @@
 use clap::Parser;
 use cpp_ls::cmd_args::CmdArgs;
 use cpp_ls::run_ls;
-use mimalloc_safe::MiMalloc;
+use mimalloc::MiMalloc;
 use std::error::Error;
 
 /// **The allocator the server ships with, and nothing wrapped around it.**
