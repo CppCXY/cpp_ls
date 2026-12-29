@@ -89,11 +89,11 @@ pub async fn on_completion(
         context.analysis().ensure_members(path).await;
     }
 
-    // **No request-side catch-up.** The update queue's writer owns the index impact of an edit — it calls
-    // `Session::catch_up` and `cook` for the changed files before the barrier releases — and `didOpen` does the same
-    // for a newly opened buffer. A completion that drained nine unread includes here would repeat that work on the
-    // keystroke path, without a cancellation token, and could hold the session's write lock after the client has
-    // already superseded the request. The first answer may be provisional; the writer and the pump make it current.
+    // **No request-side catch-up.** The update queue prepares an edited file's index impact — catch-up, cook and
+    // module queueing — outside the writer and before the barrier releases; `didOpen` does the same for a newly
+    // opened buffer. A completion that drained nine unread includes here would repeat that work on the keystroke
+    // path, without a cancellation token, and could hold the session's write lock after the client has already
+    // superseded the request. The first answer may be provisional; the update queue and the pump make it current.
 
     // **The readiness contract, non-blocking for completion.** A completion is allowed to be provisional: when the
     // file's summary is not current the list may be shorter, and `isIncomplete` is the protocol's way of asking the

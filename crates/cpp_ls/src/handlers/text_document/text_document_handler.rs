@@ -76,9 +76,9 @@ pub async fn process_did_open_text_document(
     }
 
     apply_buffer_as(&context, path.clone(), text, family).await;
-    // **An open is applied and caught up before the event is marked applied.** The first requests after `didOpen` are
-    // entitled to the file's includes; the queue worker, not a request, pays for reading them.
-    context.analysis().catch_up(&path).await;
+    // **An open is applied, caught up and its module interfaces queued before the event is marked applied.** The
+    // first requests after `didOpen` are entitled to the file's includes; the queue worker, not a request, pays for
+    // reading them.
     context
         .diagnostics()
         .schedule_open_files(context.clone())
@@ -252,12 +252,6 @@ async fn apply_buffer_as(
     let applied = analysis
         .update_session("didOpen", move |session| {
             session.did_open_as(&for_session, &text, family);
-            // **The module interface is queued by the writer, not by a read request.** `import std;` has no
-            // `#include` edge, so `did_open_as` alone leaves its interface unit unknown; a completion (a read) then
-            // has nothing to enumerate, while a hover only works because it pays for a request-side read. Catch the
-            // new buffer up enough to see its import directives, then queue the unit for the ordinary pump slices.
-            session.catch_up(&for_session);
-            session.queue_the_modules_a_file_imports(&for_session);
         })
         .await;
 
@@ -268,10 +262,10 @@ async fn apply_buffer_as(
         return;
     }
 
-    // **The pump is woken before anything waits on it.** `did_open_as` dropped the summary and queued the file;
-    // reading its includes is the background's work, and a request that needs the new reading waits (a read-only wait)
-    // for this file to be ready rather than doing the work under the request's lock.
+    // **Parse the new buffer and queue its module interfaces outside the writer.** The text itself was a short
+    // write above; reading its includes and building its summary are done in the same lock-free form the pump uses,
+    // then the module queue records what the parsed summary imports.
+    analysis.catch_up(&path).await;
+    analysis.queue_modules_a_file_imports(&path).await;
     analysis.wake();
-
-    // The queued file is the pump's; parsing it is not part of this write-locked update.
 }

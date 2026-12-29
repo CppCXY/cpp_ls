@@ -42,6 +42,18 @@ impl ReconcileAnswer {
 }
 
 impl<F: FileProvider + Clone> Session<F> {
+    /// **Forget a file's cached per-file configuration under every spelling that names it.** `config_for_file` is
+    /// keyed by the path a caller passed, and callers use both the client's spelling and the index's normalized one.
+    /// Removing only the spelling the event used left a header's old language in the memo — measured when opening
+    /// `a.c` caught up its include `a.h` as C before the client's `didOpen(a.h, "cpp")` arrived, and diagnostics
+    /// kept reading the header as C afterwards.
+    fn forget_config_for_file(&self, file: &Path) {
+        if let Ok(mut known) = self.config_for_file.lock() {
+            let key = queue_key(file);
+            known.retain(|cached, _| queue_key(cached) != key);
+        }
+    }
+
     /// **What a name is at one position in one file** — see [`crate::MacroAt`] for why this exists and what the
     /// offset is for.
     ///
@@ -205,9 +217,7 @@ impl<F: FileProvider + Clone> Session<F> {
         }
         // The language was just decided differently from whatever the memo answered before it, so the memo's entry
         // goes: see [`Session::config_for_file`], which is where the client's answer is read.
-        if let Ok(mut known) = self.config_for_file.lock() {
-            known.remove(path);
-        }
+        self.forget_config_for_file(path);
         self.buffer_changed(path, text);
     }
 
@@ -265,9 +275,7 @@ impl<F: FileProvider + Clone> Session<F> {
         if let Ok(mut said) = self.client_language.lock() {
             said.remove(&queue_key(path));
         }
-        if let Ok(mut known) = self.config_for_file.lock() {
-            known.remove(path);
-        }
+        self.forget_config_for_file(path);
         self.documents.close(path);
         if let Ok(mut open) = self.open_renderings.lock() {
             open.remove(&queue_key(path));
@@ -757,8 +765,6 @@ impl<F: FileProvider + Clone> Session<F> {
         if let Ok(mut known) = self.renderings.lock() {
             known.retain(|(held, _)| a_rendering_key(held, 0).0 != file_key);
         }
-        if let Ok(mut known) = self.config_for_file.lock() {
-            known.remove(file);
-        }
+        self.forget_config_for_file(file);
     }
 }

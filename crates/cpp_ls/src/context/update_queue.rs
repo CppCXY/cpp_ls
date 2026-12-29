@@ -478,7 +478,8 @@ async fn process_batch(snapshot: &ServerContextSnapshot, events: Vec<UpdateEvent
     apply_text_batch(snapshot, texts).await;
 }
 
-/// Apply one client run's document text under a single session write, then prepare its reading.
+/// Apply one client run's document text under a single short session write, then prepare its reading outside the
+/// writer.
 async fn apply_text_batch(
     snapshot: &ServerContextSnapshot,
     texts: Vec<(std::path::PathBuf, String)>,
@@ -489,27 +490,11 @@ async fn apply_text_batch(
     let changed: Vec<std::path::PathBuf> = texts.iter().map(|(path, _)| path.clone()).collect();
     let changed_for_the_write = texts;
     let started = std::time::Instant::now();
-    snapshot
+    let applied = snapshot
         .analysis()
         .update_session("apply client content", move |session| {
             for (path, text) in changed_for_the_write {
                 session.did_open_as(&path, &text, None);
-            }
-            for path in &changed {
-                let phase = std::time::Instant::now();
-                session.catch_up(path);
-                let caught = phase.elapsed();
-                let phase = std::time::Instant::now();
-                session.cook(path);
-                // A changed buffer can add `import std;`; queue its interface in the writer as well, so a later
-                // completion does not have to pay for a module read from its own thread.
-                session.queue_the_modules_a_file_imports(path);
-                log::debug!(
-                    "writer phase: {} catch_up {:?}, cook {:?}",
-                    path.display(),
-                    caught,
-                    phase.elapsed()
-                );
             }
         })
         .await;
@@ -517,15 +502,35 @@ async fn apply_text_batch(
         "writer phase: one content batch took {:?}",
         started.elapsed()
     );
+    if applied.is_some() {
+        for path in &changed {
+            let phase = std::time::Instant::now();
+            snapshot.analysis().catch_up(path).await;
+            let caught = phase.elapsed();
+            let phase = std::time::Instant::now();
+            snapshot.analysis().cook_after_edit(path).await;
+            let cooked = phase.elapsed();
+            let phase = std::time::Instant::now();
+            snapshot.analysis().queue_modules_a_file_imports(path).await;
+            log::debug!(
+                "edit preparation: {} catch_up {:?}, cook {:?}, modules {:?}",
+                path.display(),
+                caught,
+                cooked,
+                phase.elapsed()
+            );
+        }
+    }
     snapshot.analysis().wake();
     snapshot
         .diagnostics()
         .schedule_open_files(snapshot.clone())
         .await;
-    // **The edit's own inactive regions, after the applied sequence is published.** The writer cooked the file above;
-    // the pump only publishes when a *slice* cooked something, and an edit normally takes the direct `Session::cook`
-    // path. Without this task, a change that moves every range leaves the client's old decoration in place until some
-    // unrelated slice happens to cook a file. The task waits for `when_caught_up`, so it cannot deadlock the applier.
+    // **The edit's own inactive regions, after the applied sequence is published.** The edit preparation above
+    // rebuilt the file's reading without holding the writer for it; the pump only publishes when a *slice* cooked
+    // something. Without this task, a change that moves every range leaves the client's old decoration in place until
+    // some unrelated slice happens to cook a file. The task waits for `when_caught_up`, so it cannot deadlock the
+    // applier.
     let publications = snapshot.clone();
     tokio::spawn(async move {
         handlers::inactive_regions::publish_all(&publications).await;

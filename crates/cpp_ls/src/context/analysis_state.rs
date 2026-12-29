@@ -112,7 +112,7 @@ const PREPARE_INDEX_SLICE: usize = 24;
 const PREPARE_READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock, RwLockReadGuard};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use cpp_code_analysis::compute::{Compute, DEFAULT_STACK_BYTES, Priority, default_workers};
@@ -131,10 +131,11 @@ pub struct AnalysisState {
     /// [`cpp_code_analysis::compute`].
     compute: Compute,
     file_read_gate: Arc<Mutex<()>>,
-    /// Held for reading by a query and for writing by an update, so that an update waits for the queries already
-    /// running rather than interleaving with them. That is the whole reason it is separate from `inner`'s own lock:
-    /// the write lock is taken *before* the blocking hop, which is what keeps a notification from being overtaken.
-    gate: Arc<tokio::sync::RwLock<()>>,
+    /// **The writer roster — and only writers take it.** It keeps updates in arrival order without making readers
+    /// wait for a writer that has not got the session yet. Once a writer holds this, it waits for the session's
+    /// write lock without queueing on it; readers can keep arriving and only block while a writer actually holds
+    /// the session. See [`AnalysisState::update`].
+    writers: Arc<Mutex<()>>,
     /// **The longest an update has held `inner`**, in milliseconds — see [`AnalysisState::update`].
     worst_write_hold: Arc<std::sync::atomic::AtomicU64>,
     /// "The queue has work in it" — how an edit reaches the task that reads.
@@ -254,6 +255,24 @@ pub enum Readiness {
     NotReady,
 }
 
+/// **Wait for the session's write lock without queueing on it.** A blocking `RwLock::write` would put readers
+/// arriving after the writer behind it (on Windows the lock's own queue does that); a failed `try_write` lets them
+/// pass while this writer keeps checking. Request ordering comes from the applied-event barrier, not from making
+/// every later reader wait for an update that is itself waiting for an older reader.
+fn write_the_session(
+    inner: &RwLock<Option<Session<DiskFiles>>>,
+) -> RwLockWriteGuard<'_, Option<Session<DiskFiles>>> {
+    loop {
+        match inner.try_write() {
+            Ok(guard) => return guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => return poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
 impl AnalysisState {
     pub fn new() -> Self {
         let documents = OpenDocuments::new();
@@ -261,7 +280,7 @@ impl AnalysisState {
         Self {
             inner: Arc::new(RwLock::new(None)),
             files,
-            gate: Arc::new(tokio::sync::RwLock::new(())),
+            writers: Arc::new(Mutex::new(())),
             compute: Compute::inline(),
             requests_started: std::sync::atomic::AtomicBool::new(false),
             file_read_gate: Arc::new(Mutex::new(())),
@@ -427,8 +446,8 @@ impl AnalysisState {
                 // **And when it is not read yet, read it now.** A completion is asked once and its answer is what
                 // the client draws; a provisional list is drawn as nothing, and the reader sits in front of an empty
                 // popup until a later keystroke finds the rendering ready. The cook of an open document measured
-                // 3–10 ms on `channel.c` (`writer phase: … cook 3.0987ms`), which is the right price for the first
-                // answer after an edit being the compiler's reading.
+                // 3–10 ms on `channel.c` (`edit preparation: … cook 3.0987ms`), which is the right price for the
+                // first answer after an edit being the compiler's reading.
                 .or_else(|| session.view_of_the_rendering_now(&path))?;
             let mut found = session.completions(&rendered, offset);
             // **An empty replace range is the cursor itself, and mapping it can move it.** `file_offset_of` asks
@@ -612,6 +631,44 @@ impl AnalysisState {
             self.read_queued_file(&next).await;
         }
         self.wake();
+    }
+
+    /// **Queue the module interfaces a caught-up file imports.** The request that opened or edited the file used to
+    /// do this inside its writer, after parsing the file there; now [`AnalysisState::catch_up`] makes the summary
+    /// readable first and this is the short writer that records the work.
+    pub(crate) async fn queue_modules_a_file_imports(&self, path: &std::path::Path) {
+        let path = path.to_path_buf();
+        let queued = self
+            .update_session("queue the modules a file imports", move |session| {
+                session.queue_the_modules_a_file_imports(&path)
+            })
+            .await
+            .unwrap_or(0);
+        if queued > 0 {
+            self.wake();
+        }
+    }
+
+    /// **Rebuild a just-edited file's cooked reading without holding the writer for the render.** The gather is a
+    /// short read, the render and parse run on the compute pool with no session lock, and the commit is the only
+    /// writer. This is the split form of `Session::cook`, which used to be called inside the update writer.
+    pub(crate) async fn cook_after_edit(&self, path: &std::path::Path) {
+        let target = path.to_path_buf();
+        let Some(materials) = self
+            .run_blocking("gather an edited file's cook", move |session| {
+                session.gather_a_cook(&target)
+            })
+            .await
+        else {
+            return;
+        };
+        let Some(rendered) = self.render_cooks(vec![materials]).await.pop() else {
+            return;
+        };
+        self.update_session("commit an edited file's cook", move |session| {
+            session.commit_a_cooked(rendered).is_some()
+        })
+        .await;
     }
 
     async fn next_file_for_catch_up(&self, path: &std::path::Path) -> Option<PathBuf> {
@@ -1189,10 +1246,8 @@ impl AnalysisState {
     /// lost for three rounds. A query can be slow for three unrelated reasons and this line tells them apart:
     ///
     /// ```text
-    ///   wait permit   every core is already running a query — the analysis pool is saturated
-    ///   wait gate     an update is in flight: `AnalysisState::update` takes the gate for writing first
-    ///   wait session  a writer holds the session, or one is waiting for it (a `SRWLOCK` queues new readers behind
-    ///                 a waiting writer, so this is where the pump's own commit shows up)
+    ///   wait worker   every compute worker is already running a query — the analysis pool is saturated
+    ///   wait session  a writer currently holds the session; a *waiting* writer no longer queues new readers
     ///   ran           the query's own work — reading the index, parsing the file, resolving the scope
     /// ```
     ///
@@ -1207,37 +1262,35 @@ impl AnalysisState {
     {
         let started = Instant::now();
         let inner = self.inner.clone();
-        let gate = self.gate.clone().read_owned().await;
-        let waited_for_the_gate = started.elapsed().as_millis() as u64;
+        let submitted = Instant::now();
 
         let job = self.compute.run(Priority::Interactive, move || {
+            let queued = submitted.elapsed().as_millis() as u64;
             let locked = Instant::now();
             let session = inner
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let waited_for_the_session = locked.elapsed().as_millis() as u64;
 
-            // The gate is released before the query runs: it orders an update against the queries already in
-            // flight, and holding it for the whole query would make every notification queue behind every read.
-            drop(gate);
             let ran = Instant::now();
             // `?` cannot be used here — the closure answers with the timings as well — so `None` is threaded by hand:
             // "no session has been opened" is the one thing the caller distinguishes, and it is the same answer
             // whether the session was missing or the query declined.
             let answer = session.as_ref().and_then(f);
             (
+                queued,
                 waited_for_the_session,
                 ran.elapsed().as_millis() as u64,
                 answer,
             )
         });
-        let (waited_for_the_session, ran, answer) = job.await;
+        let (queued, waited_for_the_session, ran, answer) = job.await;
 
         let took = started.elapsed().as_millis() as u64;
         if took > QUERY_BUDGET.as_millis() as u64 {
             log::info!(
-                "`{label}` query took {took} ms — gate {gate} ms, session {session} ms, ran {ran} ms",
-                gate = waited_for_the_gate,
+                "`{label}` query took {took} ms — queued {queued} ms, session {session} ms, ran {ran} ms",
+                queued = queued,
                 session = waited_for_the_session,
             );
         }
@@ -1245,8 +1298,8 @@ impl AnalysisState {
         // it. Say so at WARN with its label, because the default log level otherwise hides the `debug` breakdown.
         if took >= 5_000 {
             log::warn!(
-                "`{label}` query took {took} ms — gate {gate} ms, session {session} ms, ran {ran} ms",
-                gate = waited_for_the_gate,
+                "`{label}` query took {took} ms — queued {queued} ms, session {session} ms, ran {ran} ms",
+                queued = queued,
                 session = waited_for_the_session,
             );
         }
@@ -1443,24 +1496,25 @@ impl AnalysisState {
     ) -> R {
         let inner = self.inner.clone();
         let started = Instant::now();
-        let gate = self.gate.clone().write_owned().await;
-        let waited_for_gate = started.elapsed().as_millis() as u64;
-        if waited_for_gate > WRITE_BUDGET.as_millis() as u64 {
-            log::warn!("`{label}` update waited {waited_for_gate} ms for the write gate");
+        let writer = self.writers.clone().lock_owned().await;
+        let waited_for_turn = started.elapsed().as_millis() as u64;
+        if waited_for_turn > WRITE_BUDGET.as_millis() as u64 {
+            log::warn!("`{label}` update waited {waited_for_turn} ms for its turn");
         }
         let held = self.worst_write_hold.clone();
         let run = move || {
-            let queued = started.elapsed().as_millis() as u64;
-            let queued_after_gate = queued.saturating_sub(waited_for_gate);
-            if queued_after_gate > WRITE_BUDGET.as_millis() as u64 {
+            let queued = started.elapsed().as_millis() as u64 - waited_for_turn;
+            if queued > WRITE_BUDGET.as_millis() as u64 {
                 log::warn!(
-                    "`{label}` update waited {queued_after_gate} ms for a worker after taking the write gate"
+                    "`{label}` update waited {queued} ms for a worker after taking its turn"
                 );
             }
-            let mut slot = inner
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            drop(gate);
+            let locked = Instant::now();
+            let mut slot = write_the_session(&inner);
+            let waited_for_readers = locked.elapsed().as_millis() as u64;
+            if waited_for_readers > WRITE_BUDGET.as_millis() as u64 {
+                log::warn!("`{label}` update waited {waited_for_readers} ms for active readers");
+            }
             // **The number this server is judged by, taken by the server.**
             //
             // A query waits for whatever this closure does, so the *only* thing that makes this product slow is a
@@ -1482,6 +1536,9 @@ impl AnalysisState {
                     budget = WRITE_BUDGET.as_millis()
                 );
             }
+            // **Only writers queue for this.** Holding it through the session write orders one update after the
+            // previous one without putting a reader behind a writer that is still waiting for active readers.
+            drop(writer);
             answer
         };
         self.compute.run(Priority::Interactive, run).await
@@ -1653,7 +1710,7 @@ mod tests {
     /// Not by timing, which is flaky, and not by the queue, which was measured and does not work: `add_project_files`
     /// refills the index queue and `index_everything` drains it **inside the same write hold**, so a caller outside
     /// that hold sees zero either way. What *is* observable is the thing that made the cost expensive — **taking the
-    /// write lock at all**. So the test holds the analysis's own gate for writing and then pulls: a pull that needs
+    /// write lock at all**. So the test holds the analysis's own writer turn and then pulls: a pull that needs
     /// the lock cannot return, and one that finds the work already done answers without it.
     ///
     /// That is also the shape of the defect: the write hold is what every other request waits for, so a pull that
@@ -1733,7 +1790,7 @@ mod tests {
     /// Not by timing, which is flaky, and not by the queue, which was measured and does not work: `add_project_files`
     /// refills the index queue and the drain empties it **inside the same write hold**, so a caller outside that hold
     /// sees zero either way. What *is* observable is the thing that made the cost expensive — **taking the write lock
-    /// at all**. So the test holds the analysis's own gate for writing and then pulls: a pull that needs the lock
+    /// at all**. So the test holds the analysis's own writer turn and then pulls: a pull that needs the lock
     /// cannot return, and one that finds the work already done answers without it.
     ///
     /// That is also the shape of the defect: the write hold is what every other request waits for, so a pull that
@@ -1765,9 +1822,9 @@ mod tests {
             "the fixture must reach the analysed state, or this test proves nothing about skipping it"
         );
 
-        // **Hold the gate for writing.** Any `update_session` — which is what the slow path is made of — blocks
+        // **Hold the writers' turn.** Any `update_session` — which is what the slow path is made of — blocks
         // here, so a pull that returns has proved it never asked for the lock.
-        let held = state.gate.clone().write_owned().await;
+        let held = state.writers.clone().lock_owned().await;
         let second =
             tokio::time::timeout(Duration::from_secs(2), state.prepare_for_a_diagnostic(path))
                 .await;
@@ -1858,8 +1915,8 @@ mod tests {
         assert_eq!(updated, None, "and there is nothing to update either");
     }
 
-    /// A query and an update reach the analysis at the same time without deadlocking: the read takes a permit and
-    /// the read gate, the update takes the write gate and waits for it, and both finish.
+    /// A query and an update reach the analysis at the same time without deadlocking: the read takes a read lock,
+    /// the update takes its writer turn and waits for the session, and both finish.
     #[tokio::test]
     async fn blocking_query_and_update_complete() {
         let state = Arc::new(AnalysisState::new());
@@ -1874,6 +1931,65 @@ mod tests {
 
         assert_eq!(read.await.unwrap(), Some(1));
         assert_eq!(write.await.unwrap(), 2);
+    }
+
+    /// **A writer waiting for an old reader does not block a new reader.** The update waits for its turn, then waits
+    /// for the session without queueing on it; a query that arrives in that window still gets a read lock. The
+    /// update is released and completes afterwards.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_waiting_writer_does_not_block_a_new_reader() {
+        let mut state = AnalysisState::new();
+        state.compute = Compute::pool(4, DEFAULT_STACK_BYTES);
+        let state = Arc::new(state);
+        let root = std::env::temp_dir().join("cppls-analysis-state-tests");
+        opened(&state, &root).await;
+
+        let inner = state.inner.clone();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder = tokio::task::spawn_blocking(move || {
+            let _guard = inner.read().unwrap();
+            entered_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        });
+        entered_rx.await.unwrap();
+
+        let update_state = state.clone();
+        let update =
+            tokio::spawn(async move { update_state.update("a waiting update", |_| 7u32).await });
+        // The update has taken its writer turn. It can only be waiting for the holder's read guard now.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Ok(turn) = state.writers.try_lock() {
+                drop(turn);
+            } else {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the update never took its writer turn"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        let read_state = state.clone();
+        let read = tokio::spawn(async move {
+            read_state
+                .run_blocking("a read arriving behind a waiting writer", |_| Some(42u32))
+                .await
+        });
+        let bypassed = tokio::time::timeout(Duration::from_secs(2), read).await;
+
+        release_tx.send(()).unwrap();
+        holder.await.unwrap();
+
+        assert_eq!(
+            bypassed
+                .expect("a new read must not wait behind a writer that is waiting for the session")
+                .expect("the read task"),
+            Some(42),
+        );
+        assert_eq!(update.await.unwrap(), 7);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

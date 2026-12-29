@@ -992,11 +992,11 @@ impl<F: FileProvider + Clone> Session<F> {
             self.parsed_since_the_last_pass.push(path.clone());
         }
         if let Some((hash, rendered)) = rendering {
-            let weight = rendered.weight();
-            self.renderings
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert((path.clone(), hash), rendered, weight);
+            // **Through the same key the query reads.** This used to insert `(path, hash)` verbatim while
+            // `known_rendering_of` normalizes the path; on Windows a client spelling and the index spelling differ
+            // in case and separators, so a file read outside the lock could hold a cooked reading while `view`
+            // still answered `None`. `remember_a_rendering` also pins an open document's rendering outside the LRU.
+            self.remember_a_rendering(&path, hash, rendered);
             self.cooking.forget(&path);
         }
         if !step.with_the_environment {
