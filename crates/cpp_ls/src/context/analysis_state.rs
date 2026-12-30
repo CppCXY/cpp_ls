@@ -64,6 +64,7 @@
 //! An empty popup is still the symptom to watch for. The fix for it is the hot set and the per-file reads, **never a
 //! global wait**.
 
+use crate::context;
 use crate::util;
 use cpp_code_analysis::CompletionSet;
 use cpp_code_analysis::completion;
@@ -1394,7 +1395,7 @@ impl AnalysisState {
         {
             Some(value) => RequestOutcome::Ready(value),
             None if cancel.is_cancelled() => {
-                RequestOutcome::Cancelled(crate::context::CancelSource::Client)
+                RequestOutcome::Cancelled(context::CancelSource::Client)
             }
             None => RequestOutcome::Missing,
         }

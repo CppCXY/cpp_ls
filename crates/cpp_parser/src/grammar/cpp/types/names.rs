@@ -4,6 +4,7 @@
 
 use super::super::exprs;
 use super::*;
+use crate::features;
 
 /// Parse a name: `foo`, `ns::foo`, `::foo`, `Foo<int>`, `ns::Foo<int>::type`.
 ///
@@ -164,7 +165,7 @@ pub fn parse_name(p: &mut CppParser) -> ParseResult {
 /// Exposed for the expression grammar, which parses `std::vector<int>` and `f<int>(x)` as
 /// expressions and needs the same decision.
 pub fn could_start_template_arguments(p: &CppParser) -> bool {
-    p.language().family() != Some(crate::features::Family::C)
+    p.language().family() != Some(features::Family::C)
         && p.current_token() == CppTokenKind::Less
         && a_matching_angle_bracket_follows(p)
 }
