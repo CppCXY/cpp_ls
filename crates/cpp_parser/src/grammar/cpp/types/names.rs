@@ -121,8 +121,7 @@ pub fn parse_name(p: &mut CppParser) -> ParseResult {
         // the matching `>`. Deciding *before* descending matters: parsing the arguments and rolling
         // back on failure would throw away the argument nodes that were already built, and the
         // caller only ever sees "this was not a name after all" instead of "the name ended here".
-        if p.current_token() == CppTokenKind::Less
-            && a_matching_angle_bracket_follows(p)
+        if could_start_template_arguments(p)
             && let Err(err) = parse_template_argument_list(p)
         {
             p.close_marks_above(base);
@@ -165,7 +164,9 @@ pub fn parse_name(p: &mut CppParser) -> ParseResult {
 /// Exposed for the expression grammar, which parses `std::vector<int>` and `f<int>(x)` as
 /// expressions and needs the same decision.
 pub fn could_start_template_arguments(p: &CppParser) -> bool {
-    p.current_token() == CppTokenKind::Less && a_matching_angle_bracket_follows(p)
+    p.language().family() != Some(crate::features::Family::C)
+        && p.current_token() == CppTokenKind::Less
+        && a_matching_angle_bracket_follows(p)
 }
 
 /// Does a matching `>` for the `<` at the cursor appear before anything that could not be inside a

@@ -371,6 +371,11 @@ pub(crate) fn a_body_follows_the_class_head(p: &CppParser) -> bool {
     // Matched parentheses, for the same reason `braces` is counted: `(A < B ? B : A)` holds a `<` that is a
     // comparison and not the start of a template-argument list — see the arm that reads it below.
     let mut parens = 0isize;
+    // Attribute lists (`[[...]]`) may contain `=` and `*`. Keep those
+    // expression tokens inside the attribute from ending or disqualifying a
+    // class head; an ordinary array suffix balances back to zero before its
+    // initializer's `=`.
+    let mut brackets = 0isize;
     let after_a_directive = false;
     // The token before the one being looked at, for the `<` question [`angle_depth_delta`] answers. The scan
     // starts at the head's own `:`, which cannot end a template-name, so that is what it starts as.
@@ -414,7 +419,28 @@ pub(crate) fn a_body_follows_the_class_head(p: &CppParser) -> bool {
             CppTokenKind::Semicolon if braces > 0 => {}
             CppTokenKind::Semicolon | CppTokenKind::RightBrace | CppTokenKind::Eof => return false,
             CppTokenKind::LeftParen => parens += 1,
+            // A closing parenthesis with none open cannot be inside a class head. The scan has
+            // already left the parameter list that contained the class-key; do not walk on to the
+            // function body's `{` and mistake it for a class body.
+            CppTokenKind::RightParen if parens == 0 => return false,
             CppTokenKind::RightParen => parens = (parens - 1).max(0),
+            // A pointer or reference declarator can follow an elaborated type (`struct T *p`), but
+            // it cannot appear in a class-head at top level. Without this, the function body's `{`
+            // was claimed as the struct's body and the tree held a bodyless `StructDef`.
+            CppTokenKind::Star | CppTokenKind::Ampersand
+                if parens == 0 && depth == 0 && braces == 0 && brackets == 0 =>
+            {
+                return false;
+            }
+            // `=` at the top level starts an initializer, not a class body.
+            // `struct T value = { ... }` and `struct T items[] = { ... }` used
+            // to claim the initializer's `{` as the record body and produce a
+            // bodyless `StructDef`.
+            CppTokenKind::LeftBracket => brackets += 1,
+            CppTokenKind::RightBracket if brackets > 0 => brackets -= 1,
+            CppTokenKind::Assign if parens == 0 && depth == 0 && braces == 0 && brackets == 0 => {
+                return false;
+            }
             // **A `<` inside matched parentheses is not an angle bracket**, and counting it as one is what made
             // this scan lose a head whose base clause holds a *comparison*:
             //

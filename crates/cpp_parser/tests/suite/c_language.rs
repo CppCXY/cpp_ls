@@ -34,6 +34,68 @@ fn cpp23() -> LanguageConfig {
     LanguageConfig::new().with_standard(Standard::Cpp23)
 }
 
+/// A comparison followed by a shift is two operators, not a template-id.
+///
+/// The expression grammar tries template arguments at every `<` because the two readings share
+/// their first token. In C there are no template-ids at all, so that speculation must not run:
+/// otherwise `x < (expr) >> 3` is read as `x` applied to `<expr>` and the remaining `>` becomes a
+/// comparison, which a lowering layer sees as a malformed identifier.
+#[test]
+fn less_than_followed_by_shift_is_not_a_template_id() {
+    let sources = [
+        "int f(int x) { return x < (1 << 2) >> 1; }",
+        "int f(long long x) { return x < ((long long)(1)) >> 3; }",
+        "int f(long long x) { return x < (sizeof(long long) * 8) >> 3; }",
+    ];
+    for source in sources {
+        let tree =
+            common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
+        assert_eq!(
+            tree.get_errors(),
+            [],
+            "C comparison was misread as a template-id: {source}"
+        );
+        assert!(
+            !tree
+                .get_red_root()
+                .descendants()
+                .any(|node| node.kind() == CppKind::Syntax(CppSyntaxKind::TemplateArgumentList)),
+            "C parse produced a template argument list: {source}"
+        );
+    }
+}
+
+/// An elaborated type in a parameter or return type is a type, not a new class head.
+///
+/// The body lookahead after `struct` walked through `*p)` in `void f(struct tm *p) { ... }` and
+/// claimed the function's `{` as the struct's body. The CST then had a second, bodyless
+/// `StructDef`; the declaration layer reported "record definition has no body".
+#[test]
+fn elaborated_parameter_type_is_not_a_class_definition() {
+    let sources = [
+        "struct tm { int x; }; void f(struct tm *p) { (void)p; }",
+        "struct tm; void f(struct tm *p) { (void)p; }",
+        "struct tm { int x; }; struct tm *f(struct tm *p) { return p; }",
+        "struct tm { int x; }; struct tm value = {1};",
+        "struct tm { int x; }; struct tm items[] = {{1}, {2}};",
+    ];
+    for source in sources {
+        let tree =
+            common::parse_with_directives(source, ParserConfig::default().with_language(c11()));
+        assert_eq!(tree.get_errors(), [], "C elaborated type failed: {source}");
+        let definitions = tree
+            .get_red_root()
+            .descendants()
+            .filter(|node| node.kind() == CppKind::Syntax(CppSyntaxKind::StructDef))
+            .count();
+        assert_eq!(
+            definitions,
+            usize::from(source.contains("{ int x; }")),
+            "only a class with a written body is a StructDef: {source}"
+        );
+    }
+}
+
 #[test]
 fn names_cpp_reserves_are_names_in_c() {
     let sources = [

@@ -19,6 +19,12 @@ use super::*;
 /// [`CppParser::greater_than_is_an_operator`]. See that method for the mechanism and for the input that showed the
 /// difference (`bc<(1 > 2)>`, which `cl.exe` parses and reports only a *semantic* error about).
 pub fn parse_template_argument_list(p: &mut CppParser) -> ParseResult {
+    if p.language().family() == Some(crate::features::Family::C) {
+        return Err(CppParseError::syntax_error_from(
+            "template argument lists are not valid in C",
+            p.current_token_range(),
+        ));
+    }
     let previous_depth = p.enter_template_arguments();
     let result = parse_template_argument_list_inner(p);
     p.leave_template_arguments(previous_depth);
