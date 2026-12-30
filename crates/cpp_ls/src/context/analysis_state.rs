@@ -1343,9 +1343,7 @@ impl AnalysisState {
                 answer,
             ))
         });
-        let Some((queued, waited_for_the_session, ran, answer)) = job.await else {
-            return None;
-        };
+        let (queued, waited_for_the_session, ran, answer) = job.await?;
 
         let took = started.elapsed().as_millis() as u64;
         if took > QUERY_BUDGET.as_millis() as u64 {
