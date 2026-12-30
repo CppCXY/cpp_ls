@@ -475,7 +475,7 @@ impl StoreStats {
     /// and the second is the one worth a warning.
     pub fn hit_rate(&self) -> Option<f64> {
         let total = self.reused + self.rebuilt;
-        (total > 0).then(|| self.reused as f64 / total as f64)
+        (total > 0).then_some(self.reused as f64 / total as f64)
     }
 
     /// What happened between two readings — the cost of one call rather than of the session.
