@@ -15,6 +15,7 @@ use crate::{
 
 use super::{
     marker::{MarkEvent, MarkerEventContainer},
+    name_kinds::{DeclaredNames, NameKind},
     parser_config::ParserConfig,
     type_names::TypeNames,
 };
@@ -81,6 +82,16 @@ pub struct Checkpoint {
     /// declaration. On a large libstdc++ unit this accumulated six parameters across three functions and made the
     /// following concept parse fail at its `;`.
     template_parameters_len: usize,
+    /// How many name-kind changes had been recorded when the checkpoint was taken.
+    ///
+    /// Speculative parsing declares names too — a reading tried and rewound must not leave one behind for the
+    /// `<` disambiguation to act on. See [`DeclaredNames::rollback_to`].
+    name_kinds_len: usize,
+    /// The function parameters waiting for the body that owns them, per open declaration.
+    ///
+    /// Saved and restored because a speculative suffix parse must not hand its parameters to a body it did not
+    /// keep.
+    pending_function_parameters: Vec<Vec<Box<str>>>,
 }
 
 /// A position in the parse, for a question asked later about the tokens around it.
@@ -419,6 +430,26 @@ pub struct CppParser<'a> {
     ///
     /// Read by [`crate::grammar::cpp::decls::a_declaration_is_the_better_reading`].
     declaration_type_name: Option<Box<str>>,
+    /// **What kind of name each declaration introduces** — a value or a template.
+    ///
+    /// Read only by the expression grammar's `<` disambiguation: a `<` after a name known only as a value
+    /// compares, and no template argument list is attempted. See [`DeclaredNames`] for why this is a table of
+    /// its own rather than part of [`CppParser::type_names`].
+    declared_names: DeclaredNames,
+    /// The parameter list currently being parsed, one frame per open list.
+    ///
+    /// A frame makes nested lists independent: the `(int y)` of a function-pointer parameter is parsed inside
+    /// the enclosing function's parameter list, and its `y` belongs to the callback, not to the outer function.
+    parameter_name_frames: Vec<Vec<Box<str>>>,
+    /// The parameter names of the list that finished most recently, for the function suffix that decides
+    /// whether the group was a parameter list at all.
+    last_parameter_list_names: Vec<Box<str>>,
+    /// The parameter names of the function declarator in the declaration being parsed, waiting for its body.
+    ///
+    /// A stack rather than a single value: parsing a declaration (a lambda body, a nested class) inside the
+    /// declarator of an outer function must not overwrite the outer function's parameters. Pushed and popped by
+    /// `parse_declaration`, filled by the declarator suffix, and taken by the body rule.
+    pending_function_parameter_frames: Vec<Vec<Box<str>>>,
     /// The type name `begin_declaration_type` displaced, kept so a rollback can put it back.
     ///
     /// A single slot rather than a stack: parsers nest one declaration inside another only through a
@@ -721,6 +752,10 @@ impl<'a> CppParser<'a> {
             a_template_id_may_be_the_name: false,
             last_declarator_is_function: false,
             type_names: TypeNames::new(),
+            declared_names: DeclaredNames::new(),
+            parameter_name_frames: Vec::new(),
+            last_parameter_list_names: Vec::new(),
+            pending_function_parameter_frames: Vec::new(),
             template_parameters: Vec::new(),
             follower_memo: std::cell::RefCell::new(std::collections::HashMap::new()),
             declaration_type_name: None,
@@ -959,6 +994,8 @@ impl<'a> CppParser<'a> {
             bracket_depth: self.bracket_depth,
             innermost_template_argument_list: self.innermost_template_argument_list,
             template_parameters_len: self.template_parameters.len(),
+            name_kinds_len: self.declared_names.change_count(),
+            pending_function_parameters: self.pending_function_parameter_frames.clone(),
         }
     }
 
@@ -994,6 +1031,8 @@ impl<'a> CppParser<'a> {
         self.innermost_template_argument_list = checkpoint.innermost_template_argument_list;
         self.template_parameters
             .truncate(checkpoint.template_parameters_len);
+        self.declared_names.rollback_to(checkpoint.name_kinds_len);
+        self.pending_function_parameter_frames = checkpoint.pending_function_parameters;
         self.move_the_cursor_to(checkpoint.token_index);
         self.current_token = self
             .tokens
@@ -1416,6 +1455,87 @@ impl<'a> CppParser<'a> {
     /// `using Alias = ...`. See `TypeNames` for why the parser needs this at all.
     pub fn declare_type_name(&mut self, name: &str) {
         self.type_names.declare(name);
+        // A class, alias or typedef introduced by a `template <…>` head is also a template name, and the
+        // expression grammar must keep reading `A<int>` as a template-id after it. A non-template type is left
+        // unknown on purpose: a type name is not a value, and the `<` question needs no answer from it.
+        if self.a_template_id_may_be_the_name {
+            self.declared_names.declare(name, NameKind::Template);
+        }
+    }
+
+    /// Record that `name` was declared as a **value** in the scope the cursor is in.
+    ///
+    /// A variable, a parameter or a non-template function. See [`DeclaredNames`].
+    pub fn declare_value_name(&mut self, name: &str) {
+        self.declared_names.declare(name, NameKind::Value);
+    }
+
+    /// Record that `name` was declared as a **template** in the scope the cursor is in.
+    pub fn declare_template_name(&mut self, name: &str) {
+        self.declared_names.declare(name, NameKind::Template);
+    }
+
+    /// Is `name` bound in the current scope chain **only** as a value — no template of that name in force?
+    ///
+    /// The expression grammar asks this of the name before a `<`. A `false` is "this file does not say it is a
+    /// non-template value" and leaves the existing structural lookahead in charge; it is never "this name is a
+    /// template". See [`DeclaredNames`].
+    pub fn a_declared_name_is_known_only_as_a_value(&self, name: &str) -> bool {
+        self.declared_names
+            .kinds_of(name)
+            .is_some_and(|kinds| kinds.is_only_a_value())
+    }
+
+    /// Begin parsing a parameter list, opening the frame its parameters are recorded in.
+    pub fn begin_parameter_list(&mut self) {
+        self.parameter_name_frames.push(Vec::new());
+    }
+
+    /// Finish the parameter list, remembering its names for the function suffix that decides whether to keep it.
+    pub fn end_parameter_list(&mut self, succeeded: bool) {
+        self.last_parameter_list_names = self.parameter_name_frames.pop().unwrap_or_default();
+        if !succeeded {
+            self.last_parameter_list_names.clear();
+        }
+    }
+
+    /// Record `name` as a parameter of the innermost parameter list being parsed.
+    pub fn record_parameter_name(&mut self, name: &str) {
+        if let Some(frame) = self.parameter_name_frames.last_mut() {
+            frame.push(Box::from(name));
+        }
+    }
+
+    /// Remember the parameters of the list that just finished for the body of the function declarator being read.
+    pub fn remember_the_parameter_list_for_a_body(&mut self) {
+        if let Some(frame) = self.pending_function_parameter_frames.last_mut() {
+            *frame = self.last_parameter_list_names.clone();
+        }
+    }
+
+    /// Forget the parameters that were waiting for a body — the declaration turned out not to introduce one.
+    pub fn forget_the_parameters_for_a_body(&mut self) {
+        if let Some(frame) = self.pending_function_parameter_frames.last_mut() {
+            frame.clear();
+        }
+    }
+
+    /// Take the parameters of the function declaration being parsed, for the body about to be read.
+    pub fn take_the_parameters_for_a_body(&mut self) -> Vec<Box<str>> {
+        self.pending_function_parameter_frames
+            .last_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// Open the parameter frame for one declaration.
+    pub fn begin_a_declaration(&mut self) {
+        self.pending_function_parameter_frames.push(Vec::new());
+    }
+
+    /// Close the frame opened by [`CppParser::begin_a_declaration`], dropping parameters no body consumed.
+    pub fn end_a_declaration(&mut self) {
+        self.pending_function_parameter_frames.pop();
     }
 
     /// Is `name` a type as far as this file's own declarations say?
@@ -1476,11 +1596,13 @@ impl<'a> CppParser<'a> {
     /// Enter a braced body, for the table's scope approximation.
     pub fn enter_type_name_scope(&mut self) {
         self.type_names.enter_scope();
+        self.declared_names.enter_scope();
     }
 
     /// Leave a braced body.
     pub fn leave_type_name_scope(&mut self) {
         self.type_names.leave_scope();
+        self.declared_names.leave_scope();
     }
 
     /// The kind of the token the parser consumed most recently, skipping the trivia after it.
@@ -1562,6 +1684,58 @@ impl<'a> CppParser<'a> {
                 MarkEvent::EatToken { kind, range } => {
                     // Only the tokens *directly* inside that `NameExpr`: a nested one — a default argument, a
                     // parameter's own name — is deeper and must not overwrite the answer.
+                    if name_depth == Some(depth - 1) && *kind == CppTokenKind::Identifier {
+                        spelled =
+                            self.origin_text()[range.start_offset..range.end_offset()].to_string();
+                    }
+                }
+                MarkEvent::Trivia => {}
+            }
+        }
+
+        (!spelled.is_empty()).then_some(spelled)
+    }
+
+    /// The name a **parameter's** declarator introduced, leaving out names nested in its type.
+    ///
+    /// [`CppParser::the_name_a_declarator_introduced`] answers "the first `NameExpr` the declarator produced",
+    /// which is right when the declarator has a name: its own comes before any suffix. An **abstract** parameter
+    /// has no own name, and the first one is then a name written inside its type — a callback's parameter in
+    /// `void f(void (*)(int y))`, or an array bound in `void f(int [N])`. Neither belongs to the function being
+    /// declared, so those regions are skipped here.
+    pub fn the_name_a_parameter_declarator_introduced(&self, from_event: usize) -> Option<String> {
+        let events = self.events.get(from_event.min(self.events.len())..)?;
+
+        let mut depth = 0isize;
+        let mut name_depth: Option<isize> = None;
+        let mut spelled = String::new();
+        // One entry per open node: does this node hide the names of a type's own suffixes?
+        let mut skipped: Vec<bool> = Vec::new();
+        let mut skip_count = 0usize;
+
+        for event in events {
+            match event {
+                MarkEvent::NodeStart { kind, .. } => {
+                    let skip = matches!(
+                        kind,
+                        CppSyntaxKind::ParameterList | CppSyntaxKind::ArrayType
+                    );
+                    if skip {
+                        skip_count += 1;
+                    }
+                    if name_depth.is_none() && *kind == CppSyntaxKind::NameExpr && skip_count == 0 {
+                        name_depth = Some(depth);
+                    }
+                    skipped.push(skip);
+                    depth += 1;
+                }
+                MarkEvent::NodeEnd => {
+                    if skipped.pop().unwrap_or(false) {
+                        skip_count -= 1;
+                    }
+                    depth -= 1;
+                }
+                MarkEvent::EatToken { kind, range } => {
                     if name_depth == Some(depth - 1) && *kind == CppTokenKind::Identifier {
                         spelled =
                             self.origin_text()[range.start_offset..range.end_offset()].to_string();
@@ -1920,6 +2094,23 @@ impl<'a> CppParser<'a> {
             .get(index)
             .map(|token| token.kind)
             .unwrap_or(CppTokenKind::None)
+    }
+
+    /// The nearest **significant** token strictly before `index`, as its index and kind.
+    ///
+    /// Layout and comments are trivia tokens in this lexer, so a one-token lookbehind is not enough to ask what
+    /// was written before the cursor. The pair is for rules that need the token before a name as well as the
+    /// name itself — see the expression grammar's `<` disambiguation.
+    pub fn previous_significant_token(&self, index: usize) -> Option<(usize, CppTokenKind)> {
+        let mut index = index.min(self.tokens.len());
+        while index > 0 {
+            index -= 1;
+            let kind = self.tokens.get(index)?.kind;
+            if !is_trivia_kind(kind) {
+                return Some((index, kind));
+            }
+        }
+        None
     }
 
     /// **Record that a bracketed group opened or closed**, for the one question that needs the number:

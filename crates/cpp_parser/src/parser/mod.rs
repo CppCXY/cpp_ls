@@ -1,5 +1,6 @@
 mod cpp_parser;
 mod marker;
+mod name_kinds;
 mod parser_config;
 mod type_names;
 

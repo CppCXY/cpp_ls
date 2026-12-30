@@ -1408,7 +1408,9 @@ fn cannot_follow_an_expression(p: &CppParser) -> bool {
 /// what settles it is the token **after** the list — an operand there cannot follow a template-id. See
 /// [`starts_an_operand`], which is where that rule is written.
 fn read_a_template_id_here(p: &mut CppParser) -> bool {
-    if a_dependent_member_precedes_this_less_than(p) {
+    if a_dependent_member_precedes_this_less_than(p)
+        || a_known_value_name_precedes_this_less_than(p)
+    {
         return false;
     }
     let before_the_arguments = p.checkpoint();
@@ -1429,6 +1431,45 @@ fn read_a_template_id_here(p: &mut CppParser) -> bool {
         return false;
     }
     true
+}
+
+/// **Does this `<` follow a simple name this file knows only as a value?**
+///
+/// `x < (1 << 2) >> 1` is the shape that makes this necessary: with `x` a parameter or a local variable the
+/// `<` compares, but the structural lookahead sees the first `>` of `>>` as closing a template argument list
+/// and keeps the resulting `x < (1 << 2) >`, leaving the second `>` as a comparison. That tree is well formed
+/// and silent. The name before the `<` settles it — a value cannot take template arguments.
+///
+/// Only a **simple, unqualified** name is asked. `std::vector<int>` and `obj.f<int>` are qualified or member
+/// names, and a local variable of the same spelling as their last segment does not describe them; those keep
+/// the existing structural reading. Likewise a name the file never declared (a template from an included
+/// header) answers nothing and keeps the lookahead. A name bound as both a value and a template — an overload
+/// set — also keeps the lookahead, because the template reading must stay available.
+fn a_known_value_name_precedes_this_less_than(p: &CppParser) -> bool {
+    let Some((name_index, CppTokenKind::Identifier)) =
+        p.previous_significant_token(p.current_token_index())
+    else {
+        return false;
+    };
+
+    // A qualifier in front of the name makes it a different name from the local value the table knows.
+    if matches!(
+        p.previous_significant_token(name_index)
+            .map(|(_, kind)| kind),
+        Some(
+            CppTokenKind::Identifier
+                | CppTokenKind::Dot
+                | CppTokenKind::Arrow
+                | CppTokenKind::DotStar
+                | CppTokenKind::ArrowStar
+                | CppTokenKind::Scope
+                | CppTokenKind::TemplateKeyword
+        )
+    ) {
+        return false;
+    }
+
+    p.a_declared_name_is_known_only_as_a_value(p.token_text_at(name_index))
 }
 
 /// Is the `<` at the cursor preceded by `A::member`, where `A` is a type template parameter?

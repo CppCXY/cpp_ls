@@ -17,6 +17,9 @@ mod nesting;
 #[path = "suite/template_parameters.rs"]
 mod template_parameters;
 
+#[path = "suite/template_angle.rs"]
+mod template_angle;
+
 #[path = "suite/using_pack.rs"]
 mod using_pack;
 

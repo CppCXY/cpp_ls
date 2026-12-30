@@ -57,7 +57,7 @@ use crate::{
 use super::{
     at_concept, at_requires, expect_contextual_keyword, expect_token,
     exprs::parse_expr,
-    stats::{parse_compound_stat, parse_stats},
+    stats::{parse_compound_stat, parse_function_body, parse_stats},
     types::{
         definitely_ends_a_type, is_type_specifier_keyword, parse_decl_specifier_seq,
         parse_declarator, parse_declarator_with, parse_name, parse_type_id,
@@ -626,6 +626,7 @@ fn ends_a_template_parameter(p: &CppParser) -> bool {
 /// Returns `Err` without having consumed anything when the input does not look like a declaration,
 /// so the caller can fall back to parsing an expression statement.
 pub fn parse_declaration(p: &mut CppParser) -> ParseResult {
+    p.begin_a_declaration();
     // A declaration is the one place a bare template-id may stand where a *name* belongs, and only when the
     // declaration is an **explicit instantiation**: `extern template void f<int>(int);` names the instantiation
     // it asks for, and that name is a template-id. Everywhere else `C<T> x;` gives the arguments to the type.
@@ -645,6 +646,7 @@ pub fn parse_declaration(p: &mut CppParser) -> ParseResult {
 
     p.truncate_template_parameters(parameters_before);
     p.set_a_template_id_may_be_the_name(outer);
+    p.end_a_declaration();
     result
 }
 
@@ -1193,7 +1195,7 @@ fn parse_declaration_here(p: &mut CppParser) -> ParseResult {
             return Err(err);
         }
         init.complete(p);
-        return finish_init_declarator(p, m, declarator_from);
+        return finish_init_declarator(p, m, declarator_from, true);
     }
 
     // The head may be followed by a declaration that *is* its own rule, and those rules begin with a
@@ -1396,7 +1398,7 @@ fn parse_declaration_here(p: &mut CppParser) -> ParseResult {
     }
 
     if p.current_token() == CppTokenKind::LeftBrace {
-        if let Err(err) = parse_compound_stat(p) {
+        if let Err(err) = parse_function_body(p) {
             p.close_marks_above(base);
             return Err(err);
         }
@@ -1474,7 +1476,7 @@ fn parse_function_try_block(p: &mut CppParser) -> ParseResult {
         parse_further_member_initializer_lists(p)?;
     }
 
-    parse_compound_stat(p)?;
+    parse_function_body(p)?;
     stats::parse_catch_handler_sequence(p)?;
     Ok(CompleteMarker::empty())
 }
@@ -1654,7 +1656,9 @@ pub fn parse_init_declarator(p: &mut CppParser) -> ParseResult {
         // `for (auto [a, b] : pairs)` consume `: pairs` as a constructor's member initializer list.
         p.set_last_declarator_is_function(false);
 
-        return finish_init_declarator(p, m, declarator_from);
+        // A structured binding introduces several names and no declarator name; the generic extractor would
+        // find the initializer's first name instead, so none is recorded here.
+        return finish_init_declarator(p, m, declarator_from, false);
     }
 
     // `T(x);` and `int (x);` are parenthesized declarators, not calls. Detecting that here is what
@@ -1755,7 +1759,7 @@ pub fn parse_init_declarator(p: &mut CppParser) -> ParseResult {
                 return Err(err);
             }
             paren.complete(p);
-            return finish_init_declarator(p, m, declarator_from);
+            return finish_init_declarator(p, m, declarator_from, true);
         } else {
             p.rollback(checkpoint);
         }
@@ -1766,7 +1770,7 @@ pub fn parse_init_declarator(p: &mut CppParser) -> ParseResult {
         return Err(err);
     }
 
-    finish_init_declarator(p, m, declarator_from)
+    finish_init_declarator(p, m, declarator_from, true)
 }
 
 /// The part after the declarator proper: an initializer, a constructor body, or nothing.
@@ -1797,7 +1801,34 @@ pub fn parse_init_declarator(p: &mut CppParser) -> ParseResult {
 /// Completing the declaration *before* the `{` instead — which is what this did — put every function body beside its
 /// declaration. Measured on `struct A { A(int f) : x(f) { } };`: `Declaration@11..26` with `CompoundStat@26..42` as a
 /// following sibling, so every constructor's parameters were invisible in its own body.
-fn finish_init_declarator(p: &mut CppParser, m: Marker, declarator_from: usize) -> ParseResult {
+fn finish_init_declarator(
+    p: &mut CppParser,
+    m: Marker,
+    declarator_from: usize,
+    record_the_name: bool,
+) -> ParseResult {
+    let result = finish_init_declarator_inner(p, m, declarator_from);
+    if record_the_name
+        && result.is_ok()
+        && let Some(name) = p.the_name_a_declarator_introduced(declarator_from)
+    {
+        // A declarator under a `template <…>` head, an explicit instantiation or a specialization names a
+        // template; every other declarator name is a value. The flag is the parser's existing answer to
+        // "did this declaration have a template head", restored with the rest of the declaration state.
+        if p.a_template_id_may_be_the_name() {
+            p.declare_template_name(&name);
+        } else {
+            p.declare_value_name(&name);
+        }
+    }
+    result
+}
+
+fn finish_init_declarator_inner(
+    p: &mut CppParser,
+    m: Marker,
+    declarator_from: usize,
+) -> ParseResult {
     // A declarator with a parameter list can only declare a function, so a `{` after it opens a
     // body no matter what is inside. `parse_declaration` handles the body; this rule must not
     // consume it.
@@ -2635,6 +2666,9 @@ pub fn parse_function_suffix_or_initializer(
     p: &mut CppParser,
     declarator_from: usize,
 ) -> ParseResult {
+    // This suffix is about to decide whether its group is a parameter list. Whatever parameters an earlier
+    // reading of this declarator left for a body no longer describe the declaration being read.
+    p.forget_the_parameters_for_a_body();
     let checkpoint = p.checkpoint();
     // A **macro invocation used where a definition goes**: `TEST(FormatPerformance, 1k_row) { … }`.
     //
@@ -2680,6 +2714,7 @@ pub fn parse_function_suffix_or_initializer(
         if parse_parameter_list(p).is_ok() {
             p.set_last_declarator_is_function(true);
             types::eat_function_qualifiers(p);
+            p.remember_the_parameter_list_for_a_body();
             return Ok(CompleteMarker::empty());
         }
         p.rollback(before_the_parameters);
@@ -2811,6 +2846,7 @@ pub fn parse_function_suffix_or_initializer(
                 // is where the declarator ends — the rules below take a `pre(…)` for a macro invocation, which is
                 // what it looked like before contracts existed.
                 parse_contract_specifiers(p)?;
+                p.remember_the_parameter_list_for_a_body();
                 return Ok(CompleteMarker::empty());
             }
         }
@@ -2834,6 +2870,7 @@ pub fn parse_function_suffix_or_initializer(
         p.set_last_declarator_is_function(true);
         types::eat_function_qualifiers(p);
         parse_contract_specifiers(p)?;
+        p.remember_the_parameter_list_for_a_body();
         return Ok(CompleteMarker::empty());
     }
 
@@ -4437,6 +4474,16 @@ pub fn parse_expression_list(p: &mut CppParser, closing: CppTokenKind) -> ParseR
 
 /// Parse a function parameter list, including the `(...)` of a variadic function.
 pub fn parse_parameter_list(p: &mut CppParser) -> ParseResult {
+    // Each list has its own frame so a nested list — the `(int y)` of a function-pointer parameter — cannot
+    // put its names into the enclosing function's parameters. The result is remembered for the declarator
+    // suffix that decides whether the group is a function's parameter list at all.
+    p.begin_parameter_list();
+    let result = parse_parameter_list_inner(p);
+    p.end_parameter_list(result.is_ok());
+    result
+}
+
+fn parse_parameter_list_inner(p: &mut CppParser) -> ParseResult {
     let base = p.open_marks();
     let m = p.mark(CppSyntaxKind::ParameterList);
 
@@ -4698,12 +4745,19 @@ fn parse_parameter(p: &mut CppParser) -> ParseResult {
             return Err(err);
         }
 
+        // The name is read as a plain name after the type, so the event slice starts here rather than at the
+        // type — otherwise the type's own name would be the first `NameExpr` the extractor saw.
+        let declarator_from = p.current_event_count();
+
         // The name, if there is one — `this S&` needs no more than the type.
         if p.current_token() == CppTokenKind::Identifier
             && let Err(err) = parse_name(p)
         {
             p.close_marks_above(base);
             return Err(err);
+        }
+        if let Some(name) = p.the_name_a_parameter_declarator_introduced(declarator_from) {
+            p.record_parameter_name(&name);
         }
 
         // A default argument, read exactly as any other parameter's.
@@ -4722,6 +4776,10 @@ fn parse_parameter(p: &mut CppParser) -> ParseResult {
         p.close_marks_above(base);
         return Err(err);
     }
+
+    // Where the declarator's own events begin, for the name the parameter introduces. Asking after the
+    // specifier sequence is what keeps `Widget w`'s type from being taken for its name.
+    let declarator_from = p.current_event_count();
 
     // The declarator is optional: `void f(int)` is as valid as `void f(int x)`.
     //
@@ -4748,6 +4806,12 @@ fn parse_parameter(p: &mut CppParser) -> ParseResult {
             p.close_marks_above(base);
             return Err(err);
         }
+    }
+
+    // The name is recorded **before** the default argument: a parameter with no name (`void f(int = x)`) has
+    // an expression after the type whose `x` is not the parameter's name.
+    if let Some(name) = p.the_name_a_parameter_declarator_introduced(declarator_from) {
+        p.record_parameter_name(&name);
     }
 
     // Attributes on the parameter: `void f(int x [[maybe_unused]])`, the same position as on a variable. Read
@@ -5638,7 +5702,10 @@ fn parse_declaration_starting_at_a_name(
     // mark still open and then returning `CompleteMarker::empty()` dropped the declaration's marker altogether.
     // Measured on `struct A { A(int f) : x(f) { } };`: `Declaration@11..26` with `CompoundStat@26..42` as a following
     // sibling, so every constructor's parameters were invisible in its own body.
-    let declaration = match finish_init_declarator(p, m, declarator_from) {
+    // A constructor, destructor or conversion operator names a function that cannot be compared with `<` as a
+    // value, and its name is not a new binding: a class template's constructor has the class's own name, and
+    // recording that as a value in the class body would hide the template name the body still needs.
+    let declaration = match finish_init_declarator(p, m, declarator_from, false) {
         Ok(declaration) => declaration,
         Err(err) => {
             p.close_marks_above(base);
@@ -5661,7 +5728,7 @@ fn parse_declaration_starting_at_a_name(
     // it is a definition rather than a braced initializer.
     if p.current_token() == CppTokenKind::LeftBrace {
         let wrapped = declaration.precede(p, CppSyntaxKind::Declaration);
-        if let Err(err) = parse_compound_stat(p) {
+        if let Err(err) = parse_function_body(p) {
             p.close_marks_above(base);
             return Err(err);
         }

@@ -23,6 +23,21 @@ use super::{decls::parse_using_declaration, expect_token, exprs::parse_expr};
 /// `Foo::Foo() : a(1);` (a declaration), so this rule drives most of the declaration/definition
 /// decision and is the first thing a real declaration parser will need to hook into.
 pub(crate) fn parse_compound_stat(p: &mut CppParser) -> ParseResult {
+    parse_compound_stat_with_parameters(p, &[])
+}
+
+/// Parse a **function definition's body**, with the parameters its declarator introduced.
+///
+/// The parameters are parsed before the body exists, so they are carried in the declaration's frame until this
+/// point and then put into the scope the body's `{` introduces. Keeping them out of [`parse_compound_stat`]
+/// matters: a lambda inside a default argument or a requires-clause has a `{ … }` of its own, and that block
+/// must not receive parameters that belong to the function around it.
+pub(crate) fn parse_function_body(p: &mut CppParser) -> ParseResult {
+    let parameters = p.take_the_parameters_for_a_body();
+    parse_compound_stat_with_parameters(p, &parameters)
+}
+
+fn parse_compound_stat_with_parameters(p: &mut CppParser, parameters: &[Box<str>]) -> ParseResult {
     let base = p.open_marks();
     let m = p.mark(CppSyntaxKind::CompoundStat);
 
@@ -62,6 +77,11 @@ pub(crate) fn parse_compound_stat(p: &mut CppParser) -> ParseResult {
         // braces. This is the approximation the table documents: it counts *parser* depth, which is enough to
         // keep a local class from being a type name for the next function.
         p.enter_type_name_scope();
+        // **The function's parameters belong to this block.** They were parsed before the `{` and have waited
+        // for the scope that owns them, so they become value names only now.
+        for parameter in parameters {
+            p.declare_value_name(parameter);
+        }
         // …and this brace is a *block*, whatever class body encloses it: a `:` in here is never a bit-field's
         // width. See `CppParser::is_at_class_member_level`.
         p.enter_block_body();
