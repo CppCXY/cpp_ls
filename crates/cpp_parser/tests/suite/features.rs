@@ -836,6 +836,19 @@ fn the_keyword_table_reads_the_feature_set() {
         kind_of("alignas", Standard::Cpp11),
         CppTokenKind::AlignasKeyword
     );
+    assert_eq!(kind_of("_Alignof", Standard::C89), CppTokenKind::Identifier);
+    assert_eq!(
+        kind_of("_Alignof", Standard::C11),
+        CppTokenKind::AlignofKeyword
+    );
+    assert_eq!(
+        kind_of("_Alignof", Standard::C17),
+        CppTokenKind::AlignofKeyword
+    );
+    assert_eq!(
+        kind_of("_Alignof", Standard::Cpp17),
+        CppTokenKind::Identifier
+    );
 
     // `thread_local`, and the coroutine words from C++20.
     assert_eq!(

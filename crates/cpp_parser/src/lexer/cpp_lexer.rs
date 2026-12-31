@@ -185,6 +185,10 @@ impl<'a> CppLexer<'a> {
                 CppTokenKind::AlignasKeyword
             }
             "alignof" | "__alignof__" => CppTokenKind::AlignofKeyword,
+            // C11 spells the operator `_Alignof`; the C++ spelling above is already accepted in
+            // every language mode, while `_Alignof` is the C operator and must not steal a name
+            // from C++.
+            "_Alignof" if self.accepts(features::Feature::Alignas) => CppTokenKind::AlignofKeyword,
             "constexpr" if self.accepts(features::Feature::Constexpr) => {
                 CppTokenKind::ConstexprKeyword
             }
