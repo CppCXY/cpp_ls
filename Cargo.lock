@@ -303,7 +303,7 @@ dependencies = [
 
 [[package]]
 name = "cpp_parser"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "rowan",
  "rust-i18n",
