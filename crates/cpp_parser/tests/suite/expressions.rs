@@ -299,6 +299,27 @@ fn a_for_header_reads_its_step_as_an_expression() {
     );
 }
 
+/// **A call to a function declared in this file is a call**, even when its
+/// argument starts with `*`.
+///
+/// The declaration reading would make `file_uncompress(*argv);` a
+/// parenthesized pointer declarator for `argv`. The parser's value table knows
+/// the callee is not a type, so the statement must take the expression reading.
+#[test]
+fn a_call_to_a_declared_function_with_a_dereferenced_argument_is_a_call() {
+    for source in [
+        "void consume(int value);\nvoid entry(int *pointer) { consume(*pointer); }\n",
+        "static void consume(int value) { (void)value; }\nvoid entry(int *pointer) { consume(*pointer); }\n",
+    ] {
+        parses(source);
+        assert_eq!(
+            count(source, CppSyntaxKind::CallExpr),
+            1,
+            "{source:?} should contain the call"
+        );
+    }
+}
+
 #[test]
 fn a_parenthesized_expression_is_its_own_node() {
     // The parentheses are kept rather than dropped: they are not redundant, since a consumer that rewrites the

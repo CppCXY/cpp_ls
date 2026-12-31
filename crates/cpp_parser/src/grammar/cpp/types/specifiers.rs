@@ -1112,6 +1112,23 @@ pub(crate) fn parse_one_decl_specifier_inner(
                 ));
             }
 
+            // **A name this file declared as a value is not a type.** The speculative declaration pass otherwise
+            // reads `file_uncompress(*argv);`, written after the function's declaration, as a parenthesized pointer
+            // declarator for `argv`. The declared-name table is scoped and records the file's own functions,
+            // variables and parameters, so rejecting the type reading here lets the ordinary declaration/expression
+            // fallback take the call instead. A name that is also known as a type keeps its type reading.
+            let name = p.current_token_text();
+            if !*has_type_specifier
+                && p.current_token() == CppTokenKind::Identifier
+                && p.a_declared_name_is_known_only_as_a_value(name)
+                && !p.is_a_known_type_name(name)
+            {
+                return Err(CppParseError::syntax_error_from(
+                    &t!("expected a type specifier"),
+                    p.current_token_range(),
+                ));
+            }
+
             // A name specifier ends the type when it cannot be part of it. Two forms are ambiguous
             // from the tokens alone, and both are grammatical:
             //
