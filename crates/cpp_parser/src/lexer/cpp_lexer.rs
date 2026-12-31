@@ -249,6 +249,9 @@ impl<'a> CppLexer<'a> {
             {
                 CppTokenKind::StaticAssertKeyword
             }
+            "_Static_assert" if self.accepts(features::Feature::StaticAssertC) => {
+                CppTokenKind::StaticAssertKeyword
+            }
             // **C++26's contract assertion** (P2900). A **keyword**, and therefore *gated*: `contract_assert` is an
             // ordinary identifier in C++23 and every earlier standard, so claiming it unconditionally breaks a valid
             // program — `int contract_assert = 1;` failed to parse, and the error node swallowed the declarations after

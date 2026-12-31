@@ -829,6 +829,22 @@ fn the_keyword_table_reads_the_feature_set() {
         kind_of("static_assert", Standard::Cpp11),
         CppTokenKind::StaticAssertKeyword
     );
+    assert_eq!(
+        kind_of("_Static_assert", Standard::C89),
+        CppTokenKind::Identifier
+    );
+    assert_eq!(
+        kind_of("_Static_assert", Standard::C11),
+        CppTokenKind::StaticAssertKeyword
+    );
+    assert_eq!(
+        kind_of("_Static_assert", Standard::C17),
+        CppTokenKind::StaticAssertKeyword
+    );
+    assert_eq!(
+        kind_of("_Static_assert", Standard::Cpp17),
+        CppTokenKind::Identifier
+    );
 
     // `alignas` is C++11's spelling; C11 writes `_Alignas`.
     assert_eq!(kind_of("alignas", Standard::C11), CppTokenKind::Identifier);
