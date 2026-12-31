@@ -198,3 +198,38 @@ fn ifdef_accepts_a_keyword_name() {
         "{directives:?}"
     );
 }
+
+/// **Microsoft integer suffixes are numbers in a condition.** The CRT's headers define `LLONG_MAX` as
+/// `9223372036854775807i64` and `ULLONG_MAX` as `0xffffffffffffffffui64`, and Windows SDK conditions ask about those
+/// values. `cpp_parser` lexes a literal carrying one of those suffixes as a user-defined literal; the conditional
+/// evaluator has to read the known Microsoft suffixes as values rather than leaving the whole expression unknown.
+#[test]
+fn microsoft_integer_suffixes_are_values_in_conditions() {
+    let text = cooked(
+        r#"
+#if 127i8 == 127 && 32767i16 == 32767 && 2147483647i32 == 2147483647 && \
+    9223372036854775807i64 == 9223372036854775807 && \
+    255ui8 == 255 && 65535ui16 == 65535 && \
+    4294967295ui32 == 4294967295 && \
+    18446744073709551615ui64 == 18446744073709551615
+int suffix_values;
+#else
+int suffix_values_rejected;
+#endif
+
+#define MS_MAXINT 9223372036854775807i64
+#define MS_MANTISSA_BITS 53
+#if ((((MS_MAXINT >> (MS_MANTISSA_BITS / 4)) >> (MS_MANTISSA_BITS / 4)) >> (MS_MANTISSA_BITS / 4)) \
+    >> (MS_MANTISSA_BITS - (3 * (MS_MANTISSA_BITS / 4)))) > 0
+int macro_condition;
+#else
+int macro_condition_rejected;
+#endif
+"#,
+    );
+
+    assert!(text.contains("suffix_values"), "{text}");
+    assert!(!text.contains("suffix_values_rejected"), "{text}");
+    assert!(text.contains("macro_condition"), "{text}");
+    assert!(!text.contains("macro_condition_rejected"), "{text}");
+}

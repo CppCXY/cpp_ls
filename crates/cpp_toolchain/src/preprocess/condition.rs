@@ -660,8 +660,7 @@ fn macro_value(definition: &MacroDef, macros: &impl MacroValues) -> Value {
     // is stored, so the next evaluation of this definition does not reach here at all.
     if definition.params.is_none()
         && let [only] = body.as_slice()
-        && only.kind == CppTokenKind::IntegerLiteral
-        && let Some(value) = parse_integer(only.text())
+        && let Some(value) = condition_integer_value(only)
     {
         let _ = definition.value.set(Some(value));
         return Value::Known(value);
@@ -690,8 +689,7 @@ fn macro_value(definition: &MacroDef, macros: &impl MacroValues) -> Value {
     };
 
     if significant.next().is_none()
-        && first.kind == CppTokenKind::IntegerLiteral
-        && let Some(value) = parse_integer(first.text())
+        && let Some(value) = condition_integer_value(first)
     {
         return Value::Known(value);
     }
@@ -737,15 +735,38 @@ fn eval_binary(op: BinaryOp, left: i128, right: i128) -> Value {
     Value::Known(value)
 }
 
+/// The Microsoft C integer-literal suffixes, longest first.
+///
+/// The lexer classifies a literal such as `9223372036854775807i64` as a user-defined literal
+/// because the suffix is not standard C++. The Windows SDK uses these suffixes for its limit
+/// macros, so a conditional expression has to recognize them as integers.
+const MICROSOFT_INTEGER_SUFFIXES: [&str; 8] =
+    ["ui64", "i64", "ui32", "i32", "ui16", "i16", "ui8", "i8"];
+
+/// The spelling before a Microsoft integer suffix, if the text ends with one.
+///
+/// Case-insensitive, matching the compiler. Longest first matters because `ui64` ends with
+/// `i64`, and likewise for the other unsigned forms.
+fn strip_microsoft_integer_suffix(text: &str) -> Option<&str> {
+    MICROSOFT_INTEGER_SUFFIXES.iter().find_map(|suffix| {
+        let start = text.len().checked_sub(suffix.len())?;
+        text.get(start..)
+            .filter(|tail| tail.eq_ignore_ascii_case(suffix))
+            .map(|_| &text[..start])
+    })
+}
+
 /// Read an integer literal, C-style: decimal, octal, hexadecimal, binary, with digit separators and
 /// an integer suffix.
 ///
 /// Not `str::parse`, because `0x10`, `010`, `0b1010` and `1'000` are all valid and only the first
-/// would be recognised. The suffix (`u`, `l`, `ll`, and combinations) is accepted and discarded: a
-/// conditional does not care, and refusing to read `1LL` would make a common spelling unevaluable.
+/// would be recognised. The suffix (`u`, `l`, `ll`, and combinations, plus Microsoft's `i8`, `i16`,
+/// `i32`, `i64`, and `ui8`, `ui16`, `ui32`, `ui64`) is accepted and discarded: a conditional does
+/// not care, and refusing to read `1LL` would make a common spelling unevaluable.
 pub fn parse_integer(text: &str) -> Option<i128> {
     let cleaned: String = text.chars().filter(|c| *c != '\'').collect();
-    let body = cleaned.trim_end_matches(['u', 'U', 'l', 'L']);
+    let body = strip_microsoft_integer_suffix(&cleaned).unwrap_or(&cleaned);
+    let body = body.trim_end_matches(['u', 'U', 'l', 'L']);
 
     if body.is_empty() {
         return None;
@@ -763,6 +784,22 @@ pub fn parse_integer(text: &str) -> Option<i128> {
         };
 
     i128::from_str_radix(digits, radix).ok()
+}
+
+/// The value of a token that is an integer for a conditional expression.
+///
+/// The lexer produces standard integer literals as `IntegerLiteral` and literals ending in a
+/// Microsoft integer suffix as `UserDefinedLiteral`. Only the known Microsoft suffixes count as
+/// integers here; any other user-defined suffix remains unreadable rather than becoming a guess.
+fn condition_integer_value(token: &Token) -> Option<i128> {
+    match token.kind {
+        CppTokenKind::IntegerLiteral => parse_integer(token.text()),
+        CppTokenKind::UserDefinedLiteral => {
+            strip_microsoft_integer_suffix(token.text())?;
+            parse_integer(token.text())
+        }
+        _ => None,
+    }
 }
 
 /// A recursive-descent reader for a conditional's tokens.
@@ -1035,6 +1072,13 @@ impl<'a> Parser<'a> {
                     parse_integer(token.text()).unwrap_or(0),
                 ))
             }
+            CppTokenKind::UserDefinedLiteral => {
+                let Some(value) = condition_integer_value(token) else {
+                    return Err(EvalError::ExpectedOperand { found: token.kind });
+                };
+                self.index += 1;
+                Ok(ConditionExpr::Number(value))
+            }
             CppTokenKind::LeftParen => {
                 self.index += 1;
                 let inner = self.conditional()?;
@@ -1160,4 +1204,36 @@ pub fn condition_range(tokens: &[Token]) -> Option<SourceRange> {
         first.range.start_offset,
         last.range.end_offset() - first.range.start_offset,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_integer;
+
+    #[test]
+    fn parses_standard_and_microsoft_integer_suffixes() {
+        for (text, expected) in [
+            ("42", 42),
+            ("42U", 42),
+            ("42LL", 42),
+            ("127i8", 127),
+            ("32767i16", 32767),
+            ("2147483647i32", 2147483647),
+            ("9223372036854775807i64", 9223372036854775807),
+            ("255ui8", 255),
+            ("65535ui16", 65535),
+            ("4294967295ui32", 4294967295),
+            ("18446744073709551615ui64", 18446744073709551615),
+            ("0xffffffffffffffffui64", 18446744073709551615),
+        ] {
+            assert_eq!(parse_integer(text), Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn leaves_other_user_defined_suffixes_unreadable() {
+        for text in ["42ms", "42_i64", "42i128", "42.0i64"] {
+            assert_eq!(parse_integer(text), None, "{text}");
+        }
+    }
 }
